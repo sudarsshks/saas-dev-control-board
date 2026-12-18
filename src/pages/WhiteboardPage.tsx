@@ -7,6 +7,8 @@ import {
   Eraser,
   Lock,
   MapPin,
+  Maximize2,
+  Minimize2,
   MousePointer,
   PenTool,
   Plus,
@@ -17,6 +19,8 @@ import {
   Users,
   User,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn, formatRelativeTime } from '@/lib/utils';
@@ -78,8 +82,10 @@ const PIN_COLOR_STYLES: Record<PinColor, { bg: string; border: string; dot: stri
   emerald: { bg: 'bg-emerald-50', border: 'border-emerald-300', dot: 'bg-emerald-500' },
 };
 
-const CANVAS_WIDTH = 1400;
-const CANVAS_HEIGHT = 820;
+const CANVAS_WIDTH = 2400;
+const CANVAS_HEIGHT = 1500;
+const MIN_ZOOM = 0.4;
+const MAX_ZOOM = 2.5;
 
 export function WhiteboardPage() {
   const { sessionToken, profile } = useAuth();
@@ -134,6 +140,8 @@ export function WhiteboardPage() {
   const [tool, setTool] = useState<Tool>('pen');
   const [color, setColor] = useState<string>('#0f172a');
   const [strokeWidth, setStrokeWidth] = useState<number>(3);
+  const [zoom, setZoom] = useState<number>(0.85);
+  const [expandedView, setExpandedView] = useState<boolean>(false);
   const [drawing, setDrawing] = useState(false);
   const [draftPoints, setDraftPoints] = useState<Point[]>([]);
   const [draftStart, setDraftStart] = useState<Point | null>(null);
@@ -715,6 +723,55 @@ export function WhiteboardPage() {
                 <option value={6}>Thick</option>
               </select>
 
+              {/* Zoom In / Out / Reset & Expand */}
+              <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Number((z - 0.15).toFixed(2))))}
+                  className="p-1.5 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+                  title="Zoom out"
+                  aria-label="Zoom out"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom(1)}
+                  className="px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 min-w-[46px] text-center"
+                  title="Reset zoom to 100%"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Number((z + 0.15).toFixed(2))))}
+                  className="p-1.5 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+                  title="Zoom in"
+                  aria-label="Zoom in"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setExpandedView((v) => !v)}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
+                title={expandedView ? 'Exit full whiteboard view' : 'Expand whiteboard'}
+              >
+                {expandedView ? (
+                  <>
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">Compact</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">Expand</span>
+                  </>
+                )}
+              </button>
+
               {canClear && (
                 confirmClear ? (
                   <div className="flex items-center gap-1.5">
@@ -756,12 +813,68 @@ export function WhiteboardPage() {
           </div>
 
           {/* Whiteboard Canvas + Pin Overlay */}
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+          <div
+            onWheel={(e) => {
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.1 : -0.1;
+                setZoom((z) =>
+                  Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((z + delta).toFixed(2))))
+                );
+              }
+            }}
+            className={cn(
+              'bg-white rounded-xl border border-slate-200 shadow-sm overflow-auto',
+              expandedView
+                ? 'fixed inset-4 z-40 shadow-2xl'
+                : 'h-[calc(100vh-260px)] min-h-[560px]'
+            )}
+          >
+            {expandedView && (
+              <div className="sticky top-2 right-2 z-30 flex justify-end px-3 pt-2 pointer-events-none">
+                <div className="pointer-events-auto inline-flex items-center gap-1.5 bg-white/95 backdrop-blur border border-slate-200 rounded-lg px-2 py-1 shadow-sm">
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Number((z - 0.15).toFixed(2))))}
+                    className="p-1 text-slate-600 hover:text-slate-900"
+                    aria-label="Zoom out"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoom(1)}
+                    className="text-xs font-medium text-slate-700 px-1"
+                  >
+                    {Math.round(zoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Number((z + 0.15).toFixed(2))))}
+                    className="p-1 text-slate-600 hover:text-slate-900"
+                    aria-label="Zoom in"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedView(false)}
+                    className="ml-1 inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-white text-xs font-medium"
+                  >
+                    <Minimize2 className="h-3 w-3" />
+                    <span>Exit</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div
-              className="relative min-w-[900px]"
+              className="relative"
               style={{
-                backgroundImage: 'radial-gradient(#cbd5e1 1px, transparent 1px)',
-                backgroundSize: '20px 20px',
+                width: `${Math.round(CANVAS_WIDTH * zoom)}px`,
+                height: `${Math.round(CANVAS_HEIGHT * zoom)}px`,
+                backgroundImage: `radial-gradient(#cbd5e1 1px, transparent 1px)`,
+                backgroundSize: `${Math.round(20 * zoom)}px ${Math.round(20 * zoom)}px`,
               }}
             >
               <canvas
@@ -771,8 +884,12 @@ export function WhiteboardPage() {
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                style={{
+                  width: `${Math.round(CANVAS_WIDTH * zoom)}px`,
+                  height: `${Math.round(CANVAS_HEIGHT * zoom)}px`,
+                }}
                 className={cn(
-                  'w-full h-auto block touch-none',
+                  'block touch-none',
                   tool === 'pin'
                     ? 'cursor-crosshair'
                     : tool === 'eraser'
