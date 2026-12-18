@@ -118,7 +118,18 @@ export default defineSchema({
     createdAt: v.number(),
   }).index('by_email', ['email']),
 
+  whiteboardBoards: defineTable({
+    title: v.string(),
+    kind: v.union(v.literal('team'), v.literal('personal')),
+    ownerId: v.id('profiles'),
+    ownerName: v.string(),
+    allowOthersEdit: v.boolean(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index('by_ownerId', ['ownerId']),
+
   whiteboardElements: defineTable({
+    boardId: v.optional(v.id('whiteboardBoards')),
     type: v.union(
       v.literal('pen'),
       v.literal('rect'),
@@ -137,9 +148,12 @@ export default defineSchema({
     createdBy: v.id('profiles'),
     createdByName: v.string(),
     createdAt: v.number(),
-  }).index('by_createdAt', ['createdAt']),
+  })
+    .index('by_createdAt', ['createdAt'])
+    .index('by_boardId', ['boardId']),
 
   whiteboardPins: defineTable({
+    boardId: v.optional(v.id('whiteboardBoards')),
     x: v.number(),
     y: v.number(),
     title: v.string(),
@@ -154,5 +168,7 @@ export default defineSchema({
     createdByName: v.string(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_createdAt', ['createdAt']),
+  })
+    .index('by_createdAt', ['createdAt'])
+    .index('by_boardId', ['boardId']),
 });

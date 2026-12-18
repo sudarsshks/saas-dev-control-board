@@ -1,52 +1,189 @@
-import { mutation, query } from './_generated/server';
+import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { v } from 'convex/values';
+import type { Doc, Id } from './_generated/dataModel';
 import { requireSessionProfile } from './auth';
 
-export const getWhiteboard = query({
+async function assertBoardDrawPermission(
+  ctx: QueryCtx | MutationCtx,
+  caller: Doc<'profiles'>,
+  boardId?: Id<'whiteboardBoards'>
+) {
+  if (!boardId) return; // Centralized team whiteboard allows all active members
+  const board = await ctx.db.get(boardId);
+  if (!board) throw new Error('Whiteboard not found.');
+  if (board.kind === 'team') return;
+
+  const isOwnerOrAdmin = board.ownerId === caller._id || caller.role === 'owner';
+  if (!isOwnerOrAdmin && !board.allowOthersEdit) {
+    throw new Error(
+      'This personal board is View-Only. You can still drop feedback pins!'
+    );
+  }
+}
+
+export const listBoards = query({
   args: { sessionToken: v.string() },
   handler: async (ctx, { sessionToken }) => {
     await requireSessionProfile(ctx, sessionToken);
+    const boards = await ctx.db.query('whiteboardBoards').collect();
+    return boards
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((b) => ({
+        id: b._id,
+        title: b.title,
+        kind: b.kind,
+        ownerId: b.ownerId,
+        ownerName: b.ownerName,
+        allowOthersEdit: b.allowOthersEdit,
+        createdAt: b.createdAt,
+        updatedAt: b.updatedAt,
+      }));
+  },
+});
+
+export const createPersonalBoard = mutation({
+  args: {
+    sessionToken: v.string(),
+    title: v.string(),
+    allowOthersEdit: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { sessionToken, title, allowOthersEdit }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const trimmed = title.trim();
+    if (trimmed.length < 2 || trimmed.length > 80) {
+      throw new Error('Board title must be between 2 and 80 characters.');
+    }
+    const now = Date.now();
+    return await ctx.db.insert('whiteboardBoards', {
+      title: trimmed,
+      kind: 'personal',
+      ownerId: caller._id,
+      ownerName: caller.username,
+      allowOthersEdit: allowOthersEdit ?? false,
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+});
+
+export const toggleBoardEditAccess = mutation({
+  args: {
+    sessionToken: v.string(),
+    boardId: v.id('whiteboardBoards'),
+    allowOthersEdit: v.boolean(),
+  },
+  handler: async (ctx, { sessionToken, boardId, allowOthersEdit }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const board = await ctx.db.get(boardId);
+    if (!board) throw new Error('Board not found.');
+    if (board.ownerId !== caller._id && caller.role !== 'owner') {
+      throw new Error('Only the board owner can change edit permissions.');
+    }
+    await ctx.db.patch(boardId, { allowOthersEdit, updatedAt: Date.now() });
+  },
+});
+
+export const deletePersonalBoard = mutation({
+  args: {
+    sessionToken: v.string(),
+    boardId: v.id('whiteboardBoards'),
+  },
+  handler: async (ctx, { sessionToken, boardId }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const board = await ctx.db.get(boardId);
+    if (!board) return;
+    if (board.ownerId !== caller._id && caller.role !== 'owner') {
+      throw new Error('Only the board owner can delete this board.');
+    }
 
     const elements = await ctx.db
       .query('whiteboardElements')
-      .withIndex('by_createdAt')
-      .order('asc')
+      .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
       .collect();
+    for (const el of elements) {
+      await ctx.db.delete(el._id);
+    }
 
     const pins = await ctx.db
       .query('whiteboardPins')
-      .withIndex('by_createdAt')
-      .order('asc')
+      .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
       .collect();
+    for (const pin of pins) {
+      await ctx.db.delete(pin._id);
+    }
+
+    await ctx.db.delete(boardId);
+  },
+});
+
+export const getWhiteboard = query({
+  args: {
+    sessionToken: v.string(),
+    boardId: v.optional(v.id('whiteboardBoards')),
+  },
+  handler: async (ctx, { sessionToken, boardId }) => {
+    await requireSessionProfile(ctx, sessionToken);
+
+    const elements = boardId
+      ? await ctx.db
+          .query('whiteboardElements')
+          .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
+          .collect()
+      : (
+          await ctx.db
+            .query('whiteboardElements')
+            .withIndex('by_createdAt')
+            .order('asc')
+            .collect()
+        ).filter((el) => el.boardId === undefined);
+
+    const pins = boardId
+      ? await ctx.db
+          .query('whiteboardPins')
+          .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
+          .collect()
+      : (
+          await ctx.db
+            .query('whiteboardPins')
+            .withIndex('by_createdAt')
+            .order('asc')
+            .collect()
+        ).filter((p) => p.boardId === undefined);
 
     return {
-      elements: elements.map((el) => ({
-        id: el._id,
-        type: el.type,
-        points: el.points ?? [],
-        x: el.x,
-        y: el.y,
-        width: el.width,
-        height: el.height,
-        color: el.color,
-        strokeWidth: el.strokeWidth,
-        text: el.text ?? '',
-        createdBy: el.createdBy,
-        createdByName: el.createdByName,
-        createdAt: el.createdAt,
-      })),
-      pins: pins.map((pin) => ({
-        id: pin._id,
-        x: pin.x,
-        y: pin.y,
-        title: pin.title,
-        note: pin.note,
-        color: pin.color,
-        createdBy: pin.createdBy,
-        createdByName: pin.createdByName,
-        createdAt: pin.createdAt,
-        updatedAt: pin.updatedAt,
-      })),
+      elements: elements
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .map((el) => ({
+          id: el._id,
+          boardId: el.boardId ?? null,
+          type: el.type,
+          points: el.points ?? [],
+          x: el.x,
+          y: el.y,
+          width: el.width,
+          height: el.height,
+          color: el.color,
+          strokeWidth: el.strokeWidth,
+          text: el.text ?? '',
+          createdBy: el.createdBy,
+          createdByName: el.createdByName,
+          createdAt: el.createdAt,
+        })),
+      pins: pins
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .map((pin) => ({
+          id: pin._id,
+          boardId: pin.boardId ?? null,
+          x: pin.x,
+          y: pin.y,
+          title: pin.title,
+          note: pin.note,
+          color: pin.color,
+          createdBy: pin.createdBy,
+          createdByName: pin.createdByName,
+          createdAt: pin.createdAt,
+          updatedAt: pin.updatedAt,
+        })),
     };
   },
 });
@@ -54,6 +191,7 @@ export const getWhiteboard = query({
 export const addElement = mutation({
   args: {
     sessionToken: v.string(),
+    boardId: v.optional(v.id('whiteboardBoards')),
     type: v.union(
       v.literal('pen'),
       v.literal('rect'),
@@ -72,7 +210,15 @@ export const addElement = mutation({
   },
   handler: async (ctx, args) => {
     const caller = await requireSessionProfile(ctx, args.sessionToken);
+    await assertBoardDrawPermission(ctx, caller, args.boardId);
+
+    const now = Date.now();
+    if (args.boardId) {
+      await ctx.db.patch(args.boardId, { updatedAt: now });
+    }
+
     return await ctx.db.insert('whiteboardElements', {
+      boardId: args.boardId,
       type: args.type,
       points: args.points,
       x: args.x,
@@ -84,7 +230,7 @@ export const addElement = mutation({
       text: args.text,
       createdBy: caller._id,
       createdByName: caller.username,
-      createdAt: Date.now(),
+      createdAt: now,
     });
   },
 });
@@ -99,6 +245,8 @@ export const deleteElement = mutation({
     const el = await ctx.db.get(elementId);
     if (!el) return;
 
+    await assertBoardDrawPermission(ctx, caller, el.boardId);
+
     const canDelete =
       caller.role === 'owner' ||
       caller.role === 'developer' ||
@@ -112,15 +260,37 @@ export const deleteElement = mutation({
 });
 
 export const clearBoard = mutation({
-  args: { sessionToken: v.string() },
-  handler: async (ctx, { sessionToken }) => {
+  args: {
+    sessionToken: v.string(),
+    boardId: v.optional(v.id('whiteboardBoards')),
+  },
+  handler: async (ctx, { sessionToken, boardId }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
+
+    if (boardId) {
+      const board = await ctx.db.get(boardId);
+      if (!board) return;
+      if (board.ownerId !== caller._id && caller.role !== 'owner') {
+        throw new Error('Only the board owner or admin can clear this board.');
+      }
+      const elements = await ctx.db
+        .query('whiteboardElements')
+        .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
+        .collect();
+      for (const el of elements) {
+        await ctx.db.delete(el._id);
+      }
+      return;
+    }
+
     if (caller.role !== 'owner' && caller.role !== 'developer') {
-      throw new Error('Only owners and developers can clear the entire whiteboard.');
+      throw new Error('Only owners and developers can clear the team whiteboard.');
     }
     const elements = await ctx.db.query('whiteboardElements').collect();
     for (const el of elements) {
-      await ctx.db.delete(el._id);
+      if (el.boardId === undefined) {
+        await ctx.db.delete(el._id);
+      }
     }
   },
 });
@@ -128,6 +298,7 @@ export const clearBoard = mutation({
 export const addPin = mutation({
   args: {
     sessionToken: v.string(),
+    boardId: v.optional(v.id('whiteboardBoards')),
     x: v.number(),
     y: v.number(),
     title: v.string(),
@@ -146,6 +317,7 @@ export const addPin = mutation({
 
     const now = Date.now();
     return await ctx.db.insert('whiteboardPins', {
+      boardId: args.boardId,
       x: args.x,
       y: args.y,
       title,

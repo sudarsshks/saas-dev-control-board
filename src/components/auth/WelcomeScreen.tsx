@@ -78,7 +78,7 @@ export function WelcomeScreen() {
             </svg>
           </div>
           <span className="text-lg font-semibold tracking-tight text-slate-900">
-            Whitespace
+            WhiteSpace
           </span>
         </div>
 

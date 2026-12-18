@@ -5,12 +5,17 @@ import {
   ArrowUpRight,
   Circle,
   Eraser,
+  Lock,
   MapPin,
   MousePointer,
   PenTool,
+  Plus,
   Square,
   Trash2,
   Type,
+  Unlock,
+  Users,
+  User,
   X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -18,10 +23,22 @@ import { cn, formatRelativeTime } from '@/lib/utils';
 
 type Tool = 'select' | 'pen' | 'rect' | 'circle' | 'arrow' | 'text' | 'pin' | 'eraser';
 type PinColor = 'amber' | 'red' | 'blue' | 'emerald';
+type BoardTab = 'team' | 'personal';
 
 interface Point {
   x: number;
   y: number;
+}
+
+interface WhiteboardBoard {
+  id: string;
+  title: string;
+  kind: 'team' | 'personal';
+  ownerId: string;
+  ownerName: string;
+  allowOthersEdit: boolean;
+  createdAt: number;
+  updatedAt: number;
 }
 
 interface WhiteboardElement {
@@ -68,11 +85,45 @@ export function WhiteboardPage() {
   const { sessionToken, profile } = useAuth();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  const [activeTab, setActiveTab] = useState<BoardTab>('team');
+  const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
+  const [newBoardModalOpen, setNewBoardModalOpen] = useState(false);
+  const [newBoardTitle, setNewBoardTitle] = useState('');
+  const [newBoardAllowEdit, setNewBoardAllowEdit] = useState(false);
+
+  const boards =
+    (useQuery(
+      anyApi.whiteboard.listBoards,
+      sessionToken ? { sessionToken } : 'skip'
+    ) as WhiteboardBoard[] | undefined) ?? [];
+
+  // Auto-select a personal board when switching to the Personal & Member Boards tab
+  useEffect(() => {
+    if (activeTab === 'personal') {
+      if (!selectedBoardId || !boards.some((b) => b.id === selectedBoardId)) {
+        const myBoard = boards.find((b) => b.ownerId === profile?.id);
+        setSelectedBoardId(myBoard?.id ?? boards[0]?.id ?? null);
+      }
+    }
+  }, [activeTab, boards, profile?.id, selectedBoardId]);
+
+  const activeBoard: WhiteboardBoard | null =
+    activeTab === 'personal' && selectedBoardId
+      ? boards.find((b) => b.id === selectedBoardId) ?? null
+      : null;
+
+  const queryBoardId = activeTab === 'team' ? undefined : activeBoard?.id;
+
   const data = useQuery(
     anyApi.whiteboard.getWhiteboard,
-    sessionToken ? { sessionToken } : 'skip'
+    sessionToken && (activeTab === 'team' || queryBoardId)
+      ? { sessionToken, ...(queryBoardId ? { boardId: queryBoardId } : {}) }
+      : 'skip'
   ) as { elements: WhiteboardElement[]; pins: WhiteboardPin[] } | undefined;
 
+  const mCreateBoard = useMutation(anyApi.whiteboard.createPersonalBoard);
+  const mToggleBoardEdit = useMutation(anyApi.whiteboard.toggleBoardEditAccess);
+  const mDeleteBoard = useMutation(anyApi.whiteboard.deletePersonalBoard);
   const mAddElement = useMutation(anyApi.whiteboard.addElement);
   const mDeleteElement = useMutation(anyApi.whiteboard.deleteElement);
   const mClearBoard = useMutation(anyApi.whiteboard.clearBoard);
@@ -88,27 +139,33 @@ export function WhiteboardPage() {
   const [draftStart, setDraftStart] = useState<Point | null>(null);
   const [draftEnd, setDraftEnd] = useState<Point | null>(null);
 
-  // Pin modal / popover state
   const [pendingPinPos, setPendingPinPos] = useState<Point | null>(null);
   const [pinTitle, setPinTitle] = useState('');
   const [pinNote, setPinNote] = useState('');
   const [pinColor, setPinColor] = useState<PinColor>('amber');
   const [selectedPin, setSelectedPin] = useState<WhiteboardPin | null>(null);
-  const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
 
-  // Text prompt modal
   const [pendingTextPos, setPendingTextPos] = useState<Point | null>(null);
   const [textInput, setTextInput] = useState('');
 
-  // Clear confirmation
   const [confirmClear, setConfirmClear] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const elements = data?.elements ?? [];
   const pins = data?.pins ?? [];
 
+  const isBoardOwnerOrAdmin = Boolean(
+    activeBoard && (activeBoard.ownerId === profile?.id || profile?.role === 'owner')
+  );
+  const canDrawOnActiveBoard =
+    activeTab === 'team' ||
+    Boolean(activeBoard && (isBoardOwnerOrAdmin || activeBoard.allowOthersEdit));
+
   const drawElement = useCallback(
-    (ctx: CanvasRenderingContext2D, el: Omit<WhiteboardElement, 'id' | 'createdBy' | 'createdByName' | 'createdAt'>) => {
+    (
+      ctx: CanvasRenderingContext2D,
+      el: Omit<WhiteboardElement, 'id' | 'createdBy' | 'createdByName' | 'createdAt'>
+    ) => {
       ctx.save();
       ctx.strokeStyle = el.color;
       ctx.fillStyle = el.color;
@@ -163,7 +220,6 @@ export function WhiteboardPage() {
     []
   );
 
-  // Redraw canvas whenever elements or draft change
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -171,7 +227,6 @@ export function WhiteboardPage() {
     if (!ctx) return;
 
     ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-
     for (const el of elements) {
       drawElement(ctx, el);
     }
@@ -257,6 +312,13 @@ export function WhiteboardPage() {
       return;
     }
 
+    if (tool === 'select') return;
+
+    if (!canDrawOnActiveBoard) {
+      setErrorMsg('This personal board is View-Only. Use "Drop Pin" to leave feedback!');
+      return;
+    }
+
     if (tool === 'text') {
       setPendingTextPos(pt);
       setTextInput('');
@@ -275,8 +337,6 @@ export function WhiteboardPage() {
       return;
     }
 
-    if (tool === 'select') return;
-
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrawing(true);
     if (tool === 'pen') {
@@ -288,14 +348,8 @@ export function WhiteboardPage() {
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const pt = getCanvasPoint(e);
-
-    if (draggingPinId && sessionToken) {
-      // Visual drag handled via optimistic pin update on pointer up
-      return;
-    }
-
     if (!drawing) return;
+    const pt = getCanvasPoint(e);
     if (tool === 'pen') {
       setDraftPoints((prev) => [...prev, pt]);
     } else {
@@ -311,6 +365,7 @@ export function WhiteboardPage() {
       if (tool === 'pen' && draftPoints.length > 1) {
         await mAddElement({
           sessionToken,
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
           type: 'pen',
           points: draftPoints,
           x: 0,
@@ -330,6 +385,7 @@ export function WhiteboardPage() {
         if (Math.abs(w) > 4 || Math.abs(h) > 4) {
           await mAddElement({
             sessionToken,
+            ...(queryBoardId ? { boardId: queryBoardId } : {}),
             type: tool,
             x: draftStart.x,
             y: draftStart.y,
@@ -355,6 +411,7 @@ export function WhiteboardPage() {
     try {
       await mAddPin({
         sessionToken,
+        ...(queryBoardId ? { boardId: queryBoardId } : {}),
         x: pendingPinPos.x,
         y: pendingPinPos.y,
         title: pinTitle,
@@ -374,6 +431,7 @@ export function WhiteboardPage() {
     try {
       await mAddElement({
         sessionToken,
+        ...(queryBoardId ? { boardId: queryBoardId } : {}),
         type: 'text',
         x: pendingTextPos.x,
         y: pendingTextPos.y,
@@ -389,7 +447,30 @@ export function WhiteboardPage() {
     }
   };
 
-  const canClear = profile?.role === 'owner' || profile?.role === 'developer';
+  const handleCreatePersonalBoard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionToken || !newBoardTitle.trim()) return;
+    setErrorMsg(null);
+    try {
+      const createdId = (await mCreateBoard({
+        sessionToken,
+        title: newBoardTitle,
+        allowOthersEdit: newBoardAllowEdit,
+      })) as string;
+      setNewBoardModalOpen(false);
+      setNewBoardTitle('');
+      setNewBoardAllowEdit(false);
+      setActiveTab('personal');
+      setSelectedBoardId(createdId);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to create board');
+    }
+  };
+
+  const canClear =
+    activeTab === 'team'
+      ? profile?.role === 'owner' || profile?.role === 'developer'
+      : isBoardOwnerOrAdmin;
 
   const tools: { id: Tool; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'select', label: 'Select', icon: MousePointer },
@@ -404,20 +485,148 @@ export function WhiteboardPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Header + 2 Main Tabs (Centralized Team Whiteboard vs Personal & Member Boards) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Design Whiteboard</h1>
           <p className="text-sm text-slate-500">
-            Sketch UI layouts, wireframes, and drop collaborator pins in real time.
+            Collaborate on the centralized team canvas or draft on personal &amp; member boards.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-500">
-          <span className="px-2.5 py-1 rounded-full bg-white border border-slate-200 font-medium">
-            {pins.length} {pins.length === 1 ? 'Pin' : 'Pins'} on board
-          </span>
+        <div className="inline-flex rounded-xl bg-slate-200/70 p-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab('team')}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors',
+              activeTab === 'team'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            )}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>Team Whiteboard</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('personal')}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors',
+              activeTab === 'personal'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            )}
+          >
+            <User className="h-3.5 w-3.5" />
+            <span>Personal &amp; Member Boards ({boards.length})</span>
+          </button>
         </div>
       </div>
+
+      {/* Personal & Member Boards Selector Bar */}
+      {activeTab === 'personal' && (
+        <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center flex-wrap gap-2">
+            <select
+              aria-label="Select personal or member board"
+              value={selectedBoardId ?? ''}
+              onChange={(e) => setSelectedBoardId(e.target.value || null)}
+              className="px-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
+            >
+              {boards.length === 0 && <option value="">No personal boards yet</option>}
+              {boards.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.title} — by {b.ownerName}{' '}
+                  {b.ownerId === profile?.id ? '(Yours)' : b.allowOthersEdit ? '(Editable)' : '(View Only)'}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setNewBoardModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>New Personal Board</span>
+            </button>
+          </div>
+
+          {activeBoard && (
+            <div className="flex items-center gap-2">
+              {isBoardOwnerOrAdmin ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sessionToken &&
+                      mToggleBoardEdit({
+                        sessionToken,
+                        boardId: activeBoard.id,
+                        allowOthersEdit: !activeBoard.allowOthersEdit,
+                      })
+                    }
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors',
+                      activeBoard.allowOthersEdit
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    )}
+                  >
+                    {activeBoard.allowOthersEdit ? (
+                      <>
+                        <Unlock className="h-3.5 w-3.5" />
+                        <span>Others Can Edit</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="h-3.5 w-3.5" />
+                        <span>View-Only for Others</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (sessionToken) {
+                        await mDeleteBoard({ sessionToken, boardId: activeBoard.id });
+                        setSelectedBoardId(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-medium"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete Board</span>
+                  </button>
+                </>
+              ) : (
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border',
+                    activeBoard.allowOthersEdit
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  )}
+                >
+                  {activeBoard.allowOthersEdit ? (
+                    <>
+                      <Unlock className="h-3 w-3" />
+                      <span>Editable</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-3 w-3" />
+                      <span>View-Only (Pins Enabled)</span>
+                    </>
+                  )}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between">
@@ -428,172 +637,273 @@ export function WhiteboardPage() {
         </div>
       )}
 
-      {/* Toolbar */}
-      <div className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center flex-wrap gap-1">
-          {tools.map((t) => {
-            const Icon = t.icon;
-            const active = tool === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTool(t.id)}
-                className={cn(
-                  'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors',
-                  active
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                )}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
+      {activeTab === 'personal' && !activeBoard ? (
+        <div className="bg-white rounded-xl border border-dashed border-slate-300 p-12 text-center space-y-3">
+          <p className="text-sm text-slate-600 font-medium">
+            No personal boards created yet.
+          </p>
+          <p className="text-xs text-slate-400">
+            Create your own personal whiteboard to draft layouts before sharing with the team.
+          </p>
+          <button
+            type="button"
+            onClick={() => setNewBoardModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Create My First Board</span>
+          </button>
         </div>
+      ) : (
+        <>
+          {/* Drawing Toolbar */}
+          <div className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center flex-wrap gap-1">
+              {tools.map((t) => {
+                const Icon = t.icon;
+                const active = tool === t.id;
+                const disabled = !canDrawOnActiveBoard && t.id !== 'select' && t.id !== 'pin';
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => setTool(t.id)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40',
+                      active
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-        <div className="flex items-center gap-3">
-          {/* Color swatches */}
-          <div className="flex items-center gap-1.5">
-            {COLORS.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setColor(c)}
-                className={cn(
-                  'h-5 w-5 rounded-full border transition-transform',
-                  color === c ? 'ring-2 ring-slate-900 ring-offset-1 scale-110' : 'border-slate-300'
-                )}
-                style={{ backgroundColor: c }}
-                aria-label={`Select color ${c}`}
-              />
-            ))}
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-slate-400 hidden sm:inline">
+                {pins.length} {pins.length === 1 ? 'pin' : 'pins'}
+              </span>
+
+              <div className="flex items-center gap-1.5">
+                {COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setColor(c)}
+                    className={cn(
+                      'h-5 w-5 rounded-full border transition-transform',
+                      color === c ? 'ring-2 ring-slate-900 ring-offset-1 scale-110' : 'border-slate-300'
+                    )}
+                    style={{ backgroundColor: c }}
+                    aria-label={`Select color ${c}`}
+                  />
+                ))}
+              </div>
+
+              <select
+                aria-label="Stroke width"
+                value={strokeWidth}
+                onChange={(e) => setStrokeWidth(Number(e.target.value))}
+                className="px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-md"
+              >
+                <option value={2}>Thin</option>
+                <option value={3}>Medium</option>
+                <option value={6}>Thick</option>
+              </select>
+
+              {canClear && (
+                confirmClear ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (sessionToken) {
+                          await mClearBoard({
+                            sessionToken,
+                            ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                          });
+                        }
+                        setConfirmClear(false);
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-red-600 text-white text-xs font-medium"
+                    >
+                      Confirm Clear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(false)}
+                      className="px-2 py-1 rounded-md bg-slate-100 text-slate-600 text-xs"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-medium"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Clear Drawings</span>
+                  </button>
+                )
+              )}
+            </div>
           </div>
 
-          {/* Stroke width */}
-          <select
-            aria-label="Stroke width"
-            value={strokeWidth}
-            onChange={(e) => setStrokeWidth(Number(e.target.value))}
-            className="px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-md"
-          >
-            <option value={2}>Thin</option>
-            <option value={3}>Medium</option>
-            <option value={6}>Thick</option>
-          </select>
-
-          {canClear && (
-            confirmClear ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (sessionToken) {
-                      await mClearBoard({ sessionToken });
-                    }
-                    setConfirmClear(false);
-                  }}
-                  className="px-2.5 py-1 rounded-md bg-red-600 text-white text-xs font-medium"
-                >
-                  Confirm Clear
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(false)}
-                  className="px-2 py-1 rounded-md bg-slate-100 text-slate-600 text-xs"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmClear(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-medium"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>Clear Drawings</span>
-              </button>
-            )
-          )}
-        </div>
-      </div>
-
-      {/* Whiteboard Canvas + Pin Overlay */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-        <div
-          className="relative min-w-[900px]"
-          style={{
-            backgroundImage: 'radial-gradient(#cbd5e1 1px, transparent 1px)',
-            backgroundSize: '20px 20px',
-          }}
-        >
-          <canvas
-            ref={canvasRef}
-            width={CANVAS_WIDTH}
-            height={CANVAS_HEIGHT}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            className={cn(
-              'w-full h-auto block touch-none',
-              tool === 'pin'
-                ? 'cursor-crosshair'
-                : tool === 'eraser'
-                ? 'cursor-cell'
-                : tool === 'select'
-                ? 'cursor-default'
-                : 'cursor-crosshair'
-            )}
-          />
-
-          {/* Collaborator Pins Layer */}
-          {pins.map((pin) => {
-            const style = PIN_COLOR_STYLES[pin.color];
-            const leftPct = (pin.x / CANVAS_WIDTH) * 100;
-            const topPct = (pin.y / CANVAS_HEIGHT) * 100;
-
-            return (
-              <button
-                key={pin.id}
-                type="button"
-                onClick={() => setSelectedPin(pin)}
-                onDragEnd={async (e) => {
-                  if (!sessionToken || !canvasRef.current) return;
-                  const rect = canvasRef.current.getBoundingClientRect();
-                  const newX = Math.max(20, Math.min(CANVAS_WIDTH - 20, Math.round(((e.clientX - rect.left) / rect.width) * CANVAS_WIDTH)));
-                  const newY = Math.max(20, Math.min(CANVAS_HEIGHT - 20, Math.round(((e.clientY - rect.top) / rect.height) * CANVAS_HEIGHT)));
-                  setDraggingPinId(null);
-                  try {
-                    await mUpdatePin({ sessionToken, pinId: pin.id, x: newX, y: newY });
-                  } catch {
-                    // Ignore permission error if not owner/creator
-                  }
-                }}
-                onDragStart={() => setDraggingPinId(pin.id)}
-                draggable
-                style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+          {/* Whiteboard Canvas + Pin Overlay */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+            <div
+              className="relative min-w-[900px]"
+              style={{
+                backgroundImage: 'radial-gradient(#cbd5e1 1px, transparent 1px)',
+                backgroundSize: '20px 20px',
+              }}
+            >
+              <canvas
+                ref={canvasRef}
+                width={CANVAS_WIDTH}
+                height={CANVAS_HEIGHT}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
                 className={cn(
-                  'absolute -translate-x-1/2 -translate-y-full px-2.5 py-1.5 rounded-xl border shadow-md hover:shadow-lg transition-shadow text-left max-w-[180px] z-10',
-                  style.bg,
-                  style.border
+                  'w-full h-auto block touch-none',
+                  tool === 'pin'
+                    ? 'cursor-crosshair'
+                    : tool === 'eraser'
+                    ? 'cursor-cell'
+                    : tool === 'select'
+                    ? 'cursor-default'
+                    : 'cursor-crosshair'
                 )}
+              />
+
+              {pins.map((pin) => {
+                const style = PIN_COLOR_STYLES[pin.color];
+                const leftPct = (pin.x / CANVAS_WIDTH) * 100;
+                const topPct = (pin.y / CANVAS_HEIGHT) * 100;
+
+                return (
+                  <button
+                    key={pin.id}
+                    type="button"
+                    onClick={() => setSelectedPin(pin)}
+                    onDragEnd={async (e) => {
+                      if (!sessionToken || !canvasRef.current) return;
+                      const rect = canvasRef.current.getBoundingClientRect();
+                      const newX = Math.max(
+                        20,
+                        Math.min(
+                          CANVAS_WIDTH - 20,
+                          Math.round(((e.clientX - rect.left) / rect.width) * CANVAS_WIDTH)
+                        )
+                      );
+                      const newY = Math.max(
+                        20,
+                        Math.min(
+                          CANVAS_HEIGHT - 20,
+                          Math.round(((e.clientY - rect.top) / rect.height) * CANVAS_HEIGHT)
+                        )
+                      );
+                      try {
+                        await mUpdatePin({ sessionToken, pinId: pin.id, x: newX, y: newY });
+                      } catch {
+                        // Ignore if user lacks permission to move someone else's pin
+                      }
+                    }}
+                    draggable
+                    style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                    className={cn(
+                      'absolute -translate-x-1/2 -translate-y-full px-2.5 py-1.5 rounded-xl border shadow-md hover:shadow-lg transition-shadow text-left max-w-[180px] z-10',
+                      style.bg,
+                      style.border
+                    )}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className={cn('h-2 w-2 rounded-full shrink-0', style.dot)} />
+                      <span className="text-xs font-semibold text-slate-900 truncate">
+                        {pin.title}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                      by {pin.createdByName}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* New Personal Board Modal */}
+      {newBoardModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
+          <form
+            onSubmit={handleCreatePersonalBoard}
+            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">Create Personal Whiteboard</h3>
+              <button
+                type="button"
+                onClick={() => setNewBoardModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
               >
-                <div className="flex items-center gap-1.5">
-                  <span className={cn('h-2 w-2 rounded-full shrink-0', style.dot)} />
-                  <span className="text-xs font-semibold text-slate-900 truncate">
-                    {pin.title}
-                  </span>
-                </div>
-                <div className="text-[10px] text-slate-500 truncate mt-0.5">
-                  by {pin.createdByName}
-                </div>
+                <X className="h-4 w-4" />
               </button>
-            );
-          })}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Board Name
+              </label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={80}
+                value={newBoardTitle}
+                onChange={(e) => setNewBoardTitle(e.target.value)}
+                placeholder="e.g. Teacher Portal Layout Draft"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                autoFocus
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newBoardAllowEdit}
+                onChange={(e) => setNewBoardAllowEdit(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span>Allow other team members to edit drawings</span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setNewBoardModalOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 rounded-lg hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg"
+              >
+                Create Board
+              </button>
+            </div>
+          </form>
         </div>
-      </div>
+      )}
 
       {/* Create Pin Modal */}
       {pendingPinPos && (

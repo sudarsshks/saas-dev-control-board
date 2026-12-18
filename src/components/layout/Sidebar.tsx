@@ -54,7 +54,7 @@ export function Sidebar({
           {!collapsed && (
             <div className="truncate">
               <div className="text-sm font-semibold text-slate-900 truncate">
-                Whitespace
+                WhiteSpace
               </div>
               <div className="text-[11px] text-slate-400 truncate">SaaS Dev Workspace</div>
             </div>
