@@ -68,6 +68,7 @@ interface BoardContextValue {
   getAttachmentUrl: (filePath: string) => Promise<string | null>;
   updateMemberRole: (memberId: string, role: UserRole) => Promise<void>;
   toggleMemberActive: (memberId: string, isActive: boolean) => Promise<void>;
+  permanentlyDeleteMember: (memberId: string) => Promise<void>;
   inviteMember: (email: string, role: UserRole) => Promise<TeamInvitation>;
   getProfileById: (id: string | null) => Profile | undefined;
 }
@@ -111,6 +112,7 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
   const mRemoveAttachment = useMutation(anyApi.board.removeAttachment);
   const mUpdateMemberRole = useMutation(anyApi.board.updateMemberRole);
   const mToggleMemberActive = useMutation(anyApi.board.toggleMemberActive);
+  const mPermanentlyDeleteMember = useMutation(anyApi.board.permanentlyDeleteMember);
   const mInviteMember = useMutation(anyApi.board.inviteMember);
 
   const profileMap = useMemo(() => {
@@ -273,6 +275,14 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
     [mToggleMemberActive, sessionToken]
   );
 
+  const permanentlyDeleteMember = useCallback(
+    async (memberId: string) => {
+      if (!sessionToken) throw new Error('Not authenticated');
+      await mPermanentlyDeleteMember({ sessionToken, memberId });
+    },
+    [mPermanentlyDeleteMember, sessionToken]
+  );
+
   const inviteMember = useCallback(
     async (email: string, role: UserRole): Promise<TeamInvitation> => {
       if (!sessionToken) throw new Error('Not authenticated');
@@ -306,6 +316,7 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
         getAttachmentUrl,
         updateMemberRole,
         toggleMemberActive,
+        permanentlyDeleteMember,
         inviteMember,
         getProfileById,
       }}

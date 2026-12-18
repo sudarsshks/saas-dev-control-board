@@ -15,6 +15,7 @@ import { AllIssuesPage } from '@/pages/AllIssuesPage';
 import { ActivityHistoryPage } from '@/pages/ActivityHistoryPage';
 import { TeamMembersPage } from '@/pages/TeamMembersPage';
 import { SettingsPage } from '@/pages/SettingsPage';
+import { WhiteboardPage } from '@/pages/WhiteboardPage';
 import type { Issue, IssueStatus } from '@/types/database';
 
 function WorkspaceShell() {
@@ -84,6 +85,7 @@ function WorkspaceShell() {
                 element={<ActivityHistoryPage onSelectIssue={handleSelectIssue} />}
               />
               <Route path="/team" element={<TeamMembersPage />} />
+              <Route path="/whiteboard" element={<WhiteboardPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/board" replace />} />
             </Routes>

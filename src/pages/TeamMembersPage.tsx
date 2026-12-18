@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { CheckCircle2, MailPlus, ShieldCheck, UserCheck, UserX } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, MailPlus, ShieldCheck, Trash2, UserCheck, UserX } from 'lucide-react';
 import { ROLE_META } from '@/lib/constants';
 import { canManageTeam } from '@/lib/permissions';
 import { useAuth } from '@/contexts/AuthContext';
 import { useBoard } from '@/contexts/BoardContext';
 import { RoleBadge } from '@/components/ui/Badges';
-import type { UserRole } from '@/types/database';
+import type { Profile, UserRole } from '@/types/database';
 
 export function TeamMembersPage() {
   const { profile } = useAuth();
@@ -15,6 +15,7 @@ export function TeamMembersPage() {
     invitations,
     updateMemberRole,
     toggleMemberActive,
+    permanentlyDeleteMember,
     inviteMember,
   } = useBoard();
 
@@ -23,6 +24,8 @@ export function TeamMembersPage() {
   const [inviteRole, setInviteRole] = useState<UserRole>('developer');
   const [inviteMsg, setInviteMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [memberToDelete, setMemberToDelete] = useState<Profile | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const activeIssues = issues.filter((i) => i.deleted_at === null);
 
@@ -193,23 +196,34 @@ export function TeamMembersPage() {
                     {isOwner && (
                       <td className="py-3 px-4 text-right">
                         {member.id !== profile?.id && (
-                          <button
-                            type="button"
-                            onClick={() => toggleMemberActive(member.id, !member.is_active)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-100"
-                          >
-                            {member.is_active ? (
-                              <>
-                                <UserX className="h-3.5 w-3.5 text-red-500" />
-                                <span>Deactivate</span>
-                              </>
-                            ) : (
-                              <>
-                                <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
-                                <span>Reactivate</span>
-                              </>
-                            )}
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleMemberActive(member.id, !member.is_active)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                            >
+                              {member.is_active ? (
+                                <>
+                                  <UserX className="h-3.5 w-3.5 text-amber-500" />
+                                  <span>Deactivate</span>
+                                </>
+                              ) : (
+                                <>
+                                  <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
+                                  <span>Reactivate</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMemberToDelete(member)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 text-xs font-medium text-red-600 hover:bg-red-50"
+                              title={`Permanently delete ${member.username}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
                         )}
                       </td>
                     )}
@@ -220,6 +234,62 @@ export function TeamMembersPage() {
           </table>
         </div>
       </div>
+
+      {/* Permanent Delete User Confirmation Modal */}
+      {memberToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-[1px]">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 rounded-xl bg-red-50 border border-red-200 flex items-center justify-center text-red-600 shrink-0">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Permanently Delete User?
+                </h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  Are you sure you want to permanently delete{' '}
+                  <strong className="text-slate-900">{memberToDelete.username}</strong>? This will
+                  revoke all their active sessions, unassign their issues, and remove them from the
+                  team list. <strong>This action cannot be undone.</strong>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setMemberToDelete(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={async () => {
+                  setDeleting(true);
+                  setErrorMsg(null);
+                  try {
+                    await permanentlyDeleteMember(memberToDelete.id);
+                    setMemberToDelete(null);
+                  } catch (err) {
+                    setErrorMsg(
+                      err instanceof Error ? err.message : 'Failed to permanently delete user'
+                    );
+                  } finally {
+                    setDeleting(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-medium"
+              >
+                {deleting ? 'Deleting...' : 'Yes, Permanently Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

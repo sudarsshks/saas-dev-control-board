@@ -538,6 +538,50 @@ export const toggleMemberActive = mutation({
   },
 });
 
+export const permanentlyDeleteMember = mutation({
+  args: {
+    sessionToken: v.string(),
+    memberId: v.id('profiles'),
+  },
+  handler: async (ctx, { sessionToken, memberId }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    if (caller.role !== 'owner') {
+      throw new Error('Only board owners can permanently delete members.');
+    }
+    if (memberId === caller._id) {
+      throw new Error('You cannot permanently delete your own account.');
+    }
+
+    const target = await ctx.db.get(memberId);
+    if (!target) {
+      throw new Error('Member not found.');
+    }
+
+    // Revoke all active sessions for this user
+    const userSessions = await ctx.db
+      .query('sessions')
+      .withIndex('by_userId', (q) => q.eq('userId', memberId))
+      .collect();
+    for (const s of userSessions) {
+      await ctx.db.delete(s._id);
+    }
+
+    // Unassign any issues assigned to this user
+    const assignedIssues = await ctx.db
+      .query('issues')
+      .withIndex('by_assignedTo', (q) => q.eq('assignedTo', memberId))
+      .collect();
+    for (const issue of assignedIssues) {
+      await ctx.db.patch(issue._id, {
+        assignedTo: undefined,
+        updatedAt: Date.now(),
+      });
+    }
+
+    await ctx.db.delete(memberId);
+  },
+});
+
 export const inviteMember = mutation({
   args: {
     sessionToken: v.string(),

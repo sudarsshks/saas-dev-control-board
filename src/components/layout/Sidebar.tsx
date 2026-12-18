@@ -7,6 +7,7 @@ import {
   Layers,
   LayoutDashboard,
   ListTodo,
+  PenTool,
   Settings,
   Users,
   X,
@@ -25,6 +26,7 @@ interface SidebarProps {
 const NAV_ITEMS = [
   { to: '/overview', label: 'Overview', icon: LayoutDashboard },
   { to: '/board', label: 'Development Board', icon: Kanban },
+  { to: '/whiteboard', label: 'Design Whiteboard', icon: PenTool },
   { to: '/issues', label: 'All Issues', icon: ListTodo },
   { to: '/activity', label: 'Activity History', icon: Activity },
   { to: '/team', label: 'Team Members', icon: Users },

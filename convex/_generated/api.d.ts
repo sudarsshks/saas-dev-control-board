@@ -10,6 +10,7 @@
 
 import type * as auth from "../auth.js";
 import type * as board from "../board.js";
+import type * as whiteboard from "../whiteboard.js";
 
 import type {
   ApiFromModules,
@@ -20,6 +21,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   board: typeof board;
+  whiteboard: typeof whiteboard;
 }>;
 
 /**

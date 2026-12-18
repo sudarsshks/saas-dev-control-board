@@ -59,7 +59,9 @@ export default defineSchema({
     userId: v.id('profiles'),
     token: v.string(),
     createdAt: v.number(),
-  }).index('by_token', ['token']),
+  })
+    .index('by_token', ['token'])
+    .index('by_userId', ['userId']),
 
   issues: defineTable({
     title: v.string(),
@@ -75,7 +77,8 @@ export default defineSchema({
     deletedAt: v.optional(v.number()),
   })
     .index('by_status', ['status'])
-    .index('by_updatedAt', ['updatedAt']),
+    .index('by_updatedAt', ['updatedAt'])
+    .index('by_assignedTo', ['assignedTo']),
 
   comments: defineTable({
     issueId: v.id('issues'),
@@ -114,4 +117,42 @@ export default defineSchema({
     acceptedAt: v.optional(v.number()),
     createdAt: v.number(),
   }).index('by_email', ['email']),
+
+  whiteboardElements: defineTable({
+    type: v.union(
+      v.literal('pen'),
+      v.literal('rect'),
+      v.literal('circle'),
+      v.literal('arrow'),
+      v.literal('text')
+    ),
+    points: v.optional(v.array(v.object({ x: v.number(), y: v.number() }))),
+    x: v.number(),
+    y: v.number(),
+    width: v.number(),
+    height: v.number(),
+    color: v.string(),
+    strokeWidth: v.number(),
+    text: v.optional(v.string()),
+    createdBy: v.id('profiles'),
+    createdByName: v.string(),
+    createdAt: v.number(),
+  }).index('by_createdAt', ['createdAt']),
+
+  whiteboardPins: defineTable({
+    x: v.number(),
+    y: v.number(),
+    title: v.string(),
+    note: v.string(),
+    color: v.union(
+      v.literal('amber'),
+      v.literal('red'),
+      v.literal('blue'),
+      v.literal('emerald')
+    ),
+    createdBy: v.id('profiles'),
+    createdByName: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index('by_createdAt', ['createdAt']),
 });
