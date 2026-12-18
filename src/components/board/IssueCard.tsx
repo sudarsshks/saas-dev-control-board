@@ -1,7 +1,7 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { GripVertical, MessageSquare, Paperclip, User } from 'lucide-react';
-import { PRIORITY_META } from '@/lib/constants';
+import { STATUS_META } from '@/lib/constants';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import { CategoryBadge, PriorityBadge } from '@/components/ui/Badges';
 import { UserAvatar } from '@/components/ui/UserAvatar';
@@ -38,7 +38,7 @@ export function IssueCard({ issue, onSelect, isOverlay = false }: IssueCardProps
 
   const creator = getProfileById(issue.created_by);
   const assignee = getProfileById(issue.assigned_to);
-  const priorityMeta = PRIORITY_META[issue.priority];
+  const statusMeta = STATUS_META[issue.status];
 
   return (
     <div
@@ -48,7 +48,7 @@ export function IssueCard({ issue, onSelect, isOverlay = false }: IssueCardProps
       {...listeners}
       className={cn(
         'group bg-white rounded-xl border border-slate-200 p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all cursor-grab active:cursor-grabbing select-none touch-none',
-        priorityMeta.borderAccent,
+        statusMeta.cardBorderAccent,
         isDragging && 'opacity-40',
         isOverlay && 'shadow-xl ring-2 ring-slate-900/10 rotate-[1deg]'
       )}

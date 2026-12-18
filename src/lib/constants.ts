@@ -54,25 +54,34 @@ export const ALL_CATEGORIES: IssueCategory[] = [
 
 export const STATUS_META: Record<
   IssueStatus,
-  { label: string; description: string; dotClass: string; columnBg: string }
+  {
+    label: string;
+    description: string;
+    dotClass: string;
+    columnBg: string;
+    cardBorderAccent: string;
+  }
 > = {
   not_started: {
     label: 'Not Started',
     description: 'Reported issues waiting to be picked up',
     dotClass: 'bg-slate-400',
     columnBg: 'bg-slate-100/70',
+    cardBorderAccent: 'border-l-4 border-l-red-500',
   },
   in_progress: {
     label: 'In Progress',
     description: 'Currently being developed, investigated, or fixed',
     dotClass: 'bg-blue-500',
     columnBg: 'bg-blue-50/50',
+    cardBorderAccent: 'border-l-4 border-l-yellow-400',
   },
   done: {
     label: 'Done',
     description: 'Completed and verified issues',
     dotClass: 'bg-emerald-500',
     columnBg: 'bg-emerald-50/40',
+    cardBorderAccent: 'border-l-4 border-l-emerald-500',
   },
 };
 
