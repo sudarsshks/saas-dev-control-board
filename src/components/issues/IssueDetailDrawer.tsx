@@ -28,6 +28,7 @@ import {
   canRemoveAttachment,
 } from '@/lib/permissions';
 import {
+  cn,
   formatDateTime,
   formatFileSize,
   formatRelativeTime,
@@ -95,7 +96,10 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
     Promise.all([fetchComments(issue.id), fetchAttachments(issue.id)])
       .then(async ([loadedComments, loadedAttachments]) => {
         if (!active) return;
-        setComments(loadedComments);
+        const sortedComments = [...loadedComments].sort(
+          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        );
+        setComments(sortedComments);
         setAttachments(loadedAttachments);
 
         const urls: Record<string, string> = {};
@@ -151,7 +155,7 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
     setActionError(null);
     try {
       const created = await addComment(issue.id, newComment);
-      setComments((prev) => [...prev, created]);
+      setComments((prev) => [created, ...prev]);
       setNewComment('');
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to post comment');
@@ -473,17 +477,30 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
             </h3>
 
             <div className="space-y-2.5">
-              {comments.map((c) => {
+              {comments.map((c, idx) => {
                 const author = getProfileById(c.user_id);
+                const isLatest = idx === 0;
                 return (
                   <div
                     key={c.id}
-                    className="p-3 rounded-lg bg-slate-50 border border-slate-200/80 text-sm"
+                    className={cn(
+                      'p-3 rounded-lg border text-sm transition-colors',
+                      isLatest
+                        ? 'bg-blue-50/40 border-blue-300/80'
+                        : 'bg-slate-50 border-slate-200/80'
+                    )}
                   >
                     <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="font-medium text-slate-900 text-xs">
-                        {author?.username ?? 'Team Member'}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-slate-900 text-xs">
+                          {author?.username ?? 'Team Member'}
+                        </span>
+                        {isLatest && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-100/80 text-blue-700 text-[10px] font-medium">
+                            Latest
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[11px] text-slate-400">
                         {formatRelativeTime(c.created_at)}
                       </span>
