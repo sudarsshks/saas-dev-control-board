@@ -56,7 +56,7 @@ interface WhiteboardBoard {
 
 interface WhiteboardElement {
   id: string;
-  type: 'pen' | 'rect' | 'circle' | 'arrow' | 'text' | 'image';
+  type: 'pen' | 'rect' | 'circle' | 'arrow' | 'text' | 'image' | 'eraser';
   points: Point[];
   x: number;
   y: number;
@@ -216,6 +216,15 @@ export function WhiteboardPage() {
           ctx.lineTo(el.points[i].x, el.points[i].y);
         }
         ctx.stroke();
+      } else if (el.type === 'eraser' && el.points.length > 0) {
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.lineWidth = el.strokeWidth;
+        ctx.beginPath();
+        ctx.moveTo(el.points[0].x, el.points[0].y);
+        for (let i = 1; i < el.points.length; i++) {
+          ctx.lineTo(el.points[i].x, el.points[i].y);
+        }
+        ctx.stroke();
       } else if (el.type === 'rect') {
         ctx.strokeRect(el.x, el.y, el.width, el.height);
       } else if (el.type === 'circle') {
@@ -283,16 +292,16 @@ export function WhiteboardPage() {
     }
 
     if (drawing) {
-      if (tool === 'pen' && draftPoints.length > 0) {
+      if ((tool === 'pen' || tool === 'eraser') && draftPoints.length > 0) {
         drawElement(ctx, {
-          type: 'pen',
+          type: tool,
           points: draftPoints,
           x: 0,
           y: 0,
           width: 0,
           height: 0,
           color,
-          strokeWidth,
+          strokeWidth: tool === 'eraser' ? strokeWidth * 6 : strokeWidth,
           text: '',
         });
       } else if (
@@ -326,30 +335,6 @@ export function WhiteboardPage() {
     };
   };
 
-  const findHitElement = (pt: Point): WhiteboardElement | undefined => {
-    for (let i = elements.length - 1; i >= 0; i--) {
-      const el = elements[i];
-      if (el.type === 'pen') {
-        if (el.points.some((p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 14)) {
-          return el;
-        }
-      } else if (el.type === 'text') {
-        if (pt.x >= el.x - 10 && pt.x <= el.x + 180 && pt.y >= el.y - 24 && pt.y <= el.y + 10) {
-          return el;
-        }
-      } else {
-        const minX = Math.min(el.x, el.x + el.width) - 10;
-        const maxX = Math.max(el.x, el.x + el.width) + 10;
-        const minY = Math.min(el.y, el.y + el.height) - 10;
-        const maxY = Math.max(el.y, el.y + el.height) + 10;
-        if (pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY) {
-          return el;
-        }
-      }
-    }
-    return undefined;
-  };
-
   const handlePointerDown = async (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!sessionToken) return;
     setErrorMsg(null);
@@ -376,21 +361,9 @@ export function WhiteboardPage() {
       return;
     }
 
-    if (tool === 'eraser') {
-      const hit = findHitElement(pt);
-      if (hit) {
-        try {
-          await mDeleteElement({ sessionToken, elementId: hit.id });
-        } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Unable to erase element');
-        }
-      }
-      return;
-    }
-
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrawing(true);
-    if (tool === 'pen') {
+    if (tool === 'pen' || tool === 'eraser') {
       setDraftPoints([pt]);
     } else {
       setDraftStart(pt);
@@ -412,7 +385,7 @@ export function WhiteboardPage() {
     }
 
     if (!drawing) return;
-    if (tool === 'pen') {
+    if (tool === 'pen' || tool === 'eraser') {
       setDraftPoints((prev) => [...prev, pt]);
     } else {
       setDraftEnd(pt);
@@ -444,6 +417,16 @@ export function WhiteboardPage() {
   }, [handleUndo]);
 
   const handleExportPng = () => {
+    const layerCanvas = document.createElement('canvas');
+    layerCanvas.width = CANVAS_WIDTH;
+    layerCanvas.height = CANVAS_HEIGHT;
+    const layerCtx = layerCanvas.getContext('2d');
+    if (!layerCtx) return;
+
+    for (const el of elements) {
+      drawElement(layerCtx, el);
+    }
+
     const exportCanvas = document.createElement('canvas');
     exportCanvas.width = CANVAS_WIDTH;
     exportCanvas.height = CANVAS_HEIGHT;
@@ -452,9 +435,7 @@ export function WhiteboardPage() {
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-    for (const el of elements) {
-      drawElement(ctx, el);
-    }
+    ctx.drawImage(layerCanvas, 0, 0);
 
     const link = document.createElement('a');
     link.download = `whitespace-${activeBoard?.title ?? 'team-board'}.png`.replace(/\s+/g, '-').toLowerCase();
@@ -540,18 +521,20 @@ export function WhiteboardPage() {
     setDrawing(false);
 
     try {
-      if (tool === 'pen' && draftPoints.length > 1) {
+      if ((tool === 'pen' || tool === 'eraser') && draftPoints.length > 0) {
+        const pointsToSave =
+          draftPoints.length === 1 ? [draftPoints[0], draftPoints[0]] : draftPoints;
         const id = (await mAddElement({
           sessionToken,
           ...(queryBoardId ? { boardId: queryBoardId } : {}),
-          type: 'pen',
-          points: draftPoints,
+          type: tool,
+          points: pointsToSave,
           x: 0,
           y: 0,
           width: 0,
           height: 0,
           color,
-          strokeWidth,
+          strokeWidth: tool === 'eraser' ? strokeWidth * 6 : strokeWidth,
         })) as string;
         setUndoStack((prev) => [...prev.slice(-29), id]);
       } else if (

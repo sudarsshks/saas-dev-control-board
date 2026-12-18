@@ -263,7 +263,8 @@ export const addElement = mutation({
       v.literal('circle'),
       v.literal('arrow'),
       v.literal('text'),
-      v.literal('image')
+      v.literal('image'),
+      v.literal('eraser')
     ),
     points: v.optional(v.array(v.object({ x: v.number(), y: v.number() }))),
     x: v.number(),
