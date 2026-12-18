@@ -1,5 +1,15 @@
 import { useState } from 'react';
-import { AlertTriangle, Bell, Check, Menu, Plus, ShieldAlert, Wifi, WifiOff } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  Check,
+  Info,
+  Menu,
+  Plus,
+  ShieldAlert,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
 import { useBoard } from '@/contexts/BoardContext';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import type { Issue } from '@/types/database';
@@ -20,6 +30,15 @@ export function Header({
   const { issues, notifications, realtimeStatus, markNotificationRead, markAllNotificationsRead } =
     useBoard();
   const [notifOpen, setNotifOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  const SHORTCUTS = [
+    { keys: ['C'], description: 'Create new issue' },
+    { keys: ['/'], description: 'Focus issue search' },
+    { keys: ['Esc'], description: 'Close modal or detail drawer' },
+    { keys: ['Ctrl', 'Z'], description: 'Undo last drawing (Whiteboard)' },
+    { keys: ['Ctrl', 'Scroll'], description: 'Zoom in / out (Whiteboard)' },
+  ];
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
@@ -102,7 +121,61 @@ export function Header({
         <div className="relative">
           <button
             type="button"
-            onClick={() => setNotifOpen((o) => !o)}
+            onClick={() => {
+              setShortcutsOpen((o) => !o);
+              setNotifOpen(false);
+            }}
+            className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-600"
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts"
+          >
+            <Info className="h-4 w-4" />
+          </button>
+
+          {shortcutsOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-30"
+                onClick={() => setShortcutsOpen(false)}
+              />
+              <div className="absolute right-0 mt-2 w-72 bg-white rounded-xl border border-slate-200 shadow-xl z-40 overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-slate-100">
+                  <span className="text-xs font-semibold text-slate-900">
+                    Keyboard Shortcuts
+                  </span>
+                </div>
+                <div className="p-3 space-y-2.5">
+                  {SHORTCUTS.map((s) => (
+                    <div
+                      key={s.description}
+                      className="flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="text-slate-600">{s.description}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {s.keys.map((k) => (
+                          <kbd
+                            key={k}
+                            className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 font-mono text-[11px] font-medium text-slate-800"
+                          >
+                            {k}
+                          </kbd>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setNotifOpen((o) => !o);
+              setShortcutsOpen(false);
+            }}
             className="relative h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-600"
             aria-label="Notifications"
             title="Notifications"
