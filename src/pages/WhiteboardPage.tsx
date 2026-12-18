@@ -4,7 +4,9 @@ import { anyApi } from 'convex/server';
 import {
   ArrowUpRight,
   Circle,
+  Download,
   Eraser,
+  ListPlus,
   Lock,
   MapPin,
   Maximize2,
@@ -15,6 +17,7 @@ import {
   Square,
   Trash2,
   Type,
+  Undo2,
   Unlock,
   Users,
   User,
@@ -23,7 +26,10 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { useBoard } from '@/contexts/BoardContext';
+import { ALL_CATEGORIES, ALL_PRIORITIES, CATEGORY_META, PRIORITY_META } from '@/lib/constants';
 import { cn, formatRelativeTime } from '@/lib/utils';
+import type { IssueCategory, IssuePriority } from '@/types/database';
 
 type Tool = 'select' | 'pen' | 'rect' | 'circle' | 'arrow' | 'text' | 'pin' | 'eraser';
 type PinColor = 'amber' | 'red' | 'blue' | 'emerald';
@@ -74,6 +80,13 @@ interface WhiteboardPin {
   updatedAt: number;
 }
 
+interface WhiteboardCursor {
+  userId: string;
+  username: string;
+  x: number;
+  y: number;
+}
+
 const COLORS = ['#0f172a', '#2563eb', '#dc2626', '#059669', '#d97706', '#7c3aed'];
 const PIN_COLOR_STYLES: Record<PinColor, { bg: string; border: string; dot: string }> = {
   amber: { bg: 'bg-amber-50', border: 'border-amber-300', dot: 'bg-amber-500' },
@@ -89,7 +102,9 @@ const MAX_ZOOM = 2.5;
 
 export function WhiteboardPage() {
   const { sessionToken, profile } = useAuth();
+  const { createIssue } = useBoard();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastCursorSentRef = useRef<number>(0);
 
   const [activeTab, setActiveTab] = useState<BoardTab>('team');
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
@@ -125,7 +140,13 @@ export function WhiteboardPage() {
     sessionToken && (activeTab === 'team' || queryBoardId)
       ? { sessionToken, ...(queryBoardId ? { boardId: queryBoardId } : {}) }
       : 'skip'
-  ) as { elements: WhiteboardElement[]; pins: WhiteboardPin[] } | undefined;
+  ) as
+    | {
+        elements: WhiteboardElement[];
+        pins: WhiteboardPin[];
+        cursors?: WhiteboardCursor[];
+      }
+    | undefined;
 
   const mCreateBoard = useMutation(anyApi.whiteboard.createPersonalBoard);
   const mToggleBoardEdit = useMutation(anyApi.whiteboard.toggleBoardEditAccess);
@@ -136,6 +157,7 @@ export function WhiteboardPage() {
   const mAddPin = useMutation(anyApi.whiteboard.addPin);
   const mUpdatePin = useMutation(anyApi.whiteboard.updatePin);
   const mDeletePin = useMutation(anyApi.whiteboard.deletePin);
+  const mUpdateCursor = useMutation(anyApi.whiteboard.updateCursor);
 
   const [tool, setTool] = useState<Tool>('pen');
   const [color, setColor] = useState<string>('#0f172a');
@@ -156,11 +178,17 @@ export function WhiteboardPage() {
   const [pendingTextPos, setPendingTextPos] = useState<Point | null>(null);
   const [textInput, setTextInput] = useState('');
 
+  const [undoStack, setUndoStack] = useState<string[]>([]);
+  const [convertCategory, setConvertCategory] = useState<IssueCategory>('general_ui');
+  const [convertPriority, setConvertPriority] = useState<IssuePriority>('medium');
+  const [convertSuccess, setConvertSuccess] = useState<string | null>(null);
+
   const [confirmClear, setConfirmClear] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const elements = data?.elements ?? [];
   const pins = data?.pins ?? [];
+  const cursors = (data?.cursors ?? []).filter((c) => c.userId !== profile?.id);
 
   const isBoardOwnerOrAdmin = Boolean(
     activeBoard && (activeBoard.ownerId === profile?.id || profile?.role === 'owner')
@@ -356,13 +384,67 @@ export function WhiteboardPage() {
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawing) return;
     const pt = getCanvasPoint(e);
+
+    if (sessionToken && Date.now() - lastCursorSentRef.current > 180) {
+      lastCursorSentRef.current = Date.now();
+      mUpdateCursor({
+        sessionToken,
+        ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        x: pt.x,
+        y: pt.y,
+      }).catch(() => {});
+    }
+
+    if (!drawing) return;
     if (tool === 'pen') {
       setDraftPoints((prev) => [...prev, pt]);
     } else {
       setDraftEnd(pt);
     }
+  };
+
+  const handleUndo = useCallback(async () => {
+    if (!sessionToken || undoStack.length === 0) return;
+    const lastId = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    try {
+      await mDeleteElement({ sessionToken, elementId: lastId });
+    } catch {
+      // Element may already be deleted
+    }
+  }, [mDeleteElement, sessionToken, undoStack]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+        e.preventDefault();
+        handleUndo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo]);
+
+  const handleExportPng = () => {
+    const exportCanvas = document.createElement('canvas');
+    exportCanvas.width = CANVAS_WIDTH;
+    exportCanvas.height = CANVAS_HEIGHT;
+    const ctx = exportCanvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    for (const el of elements) {
+      drawElement(ctx, el);
+    }
+
+    const link = document.createElement('a');
+    link.download = `whitespace-${activeBoard?.title ?? 'team-board'}.png`.replace(/\s+/g, '-').toLowerCase();
+    link.href = exportCanvas.toDataURL('image/png');
+    link.click();
   };
 
   const handlePointerUp = async () => {
@@ -371,7 +453,7 @@ export function WhiteboardPage() {
 
     try {
       if (tool === 'pen' && draftPoints.length > 1) {
-        await mAddElement({
+        const id = (await mAddElement({
           sessionToken,
           ...(queryBoardId ? { boardId: queryBoardId } : {}),
           type: 'pen',
@@ -382,7 +464,8 @@ export function WhiteboardPage() {
           height: 0,
           color,
           strokeWidth,
-        });
+        })) as string;
+        setUndoStack((prev) => [...prev.slice(-29), id]);
       } else if (
         (tool === 'rect' || tool === 'circle' || tool === 'arrow') &&
         draftStart &&
@@ -391,7 +474,7 @@ export function WhiteboardPage() {
         const w = draftEnd.x - draftStart.x;
         const h = draftEnd.y - draftStart.y;
         if (Math.abs(w) > 4 || Math.abs(h) > 4) {
-          await mAddElement({
+          const id = (await mAddElement({
             sessionToken,
             ...(queryBoardId ? { boardId: queryBoardId } : {}),
             type: tool,
@@ -401,7 +484,8 @@ export function WhiteboardPage() {
             height: h,
             color,
             strokeWidth,
-          });
+          })) as string;
+          setUndoStack((prev) => [...prev.slice(-29), id]);
         }
       }
     } catch (err) {
@@ -755,6 +839,27 @@ export function WhiteboardPage() {
 
               <button
                 type="button"
+                onClick={handleUndo}
+                disabled={undoStack.length === 0}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-xs font-medium text-slate-700"
+                title="Undo last drawing (Ctrl+Z)"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Undo</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportPng}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
+                title="Export whiteboard as PNG"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Export PNG</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setExpandedView((v) => !v)}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
                 title={expandedView ? 'Exit full whiteboard view' : 'Expand whiteboard'}
@@ -947,10 +1052,28 @@ export function WhiteboardPage() {
                         {pin.title}
                       </span>
                     </div>
-                    <div className="text-[10px] text-slate-500 truncate mt-0.5">
-                      by {pin.createdByName}
-                    </div>
-                  </button>
+                      <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                        by {pin.createdByName}
+                      </div>
+                    </button>
+                  );
+                })}
+
+              {/* Live Collaborator Cursors */}
+              {cursors.map((c) => {
+                const leftPct = (c.x / CANVAS_WIDTH) * 100;
+                const topPct = (c.y / CANVAS_HEIGHT) * 100;
+                return (
+                  <div
+                    key={c.userId}
+                    style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                    className="pointer-events-none absolute z-20 -translate-x-1 -translate-y-1 transition-all duration-100"
+                  >
+                    <div className="h-2.5 w-2.5 rounded-full bg-blue-600 ring-2 ring-white shadow" />
+                    <span className="ml-2 -mt-1 inline-block px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-medium shadow">
+                      {c.username}
+                    </span>
+                  </div>
                 );
               })}
             </div>
@@ -1150,7 +1273,64 @@ export function WhiteboardPage() {
             <p className="text-sm text-slate-700 whitespace-pre-wrap bg-slate-50 p-3 rounded-lg border border-slate-200">
               {selectedPin.note || 'No additional notes.'}
             </p>
-            <div className="flex items-center justify-between pt-2">
+
+            {/* Convert Pin to Tracked Kanban Issue */}
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                <ListPlus className="h-3.5 w-3.5" />
+                Convert Pin to Kanban Issue
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  aria-label="Issue category"
+                  value={convertCategory}
+                  onChange={(e) => setConvertCategory(e.target.value as IssueCategory)}
+                  className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md"
+                >
+                  {ALL_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {CATEGORY_META[c].label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Issue priority"
+                  value={convertPriority}
+                  onChange={(e) => setConvertPriority(e.target.value as IssuePriority)}
+                  className="px-2 py-1 text-xs bg-white border border-slate-200 rounded-md"
+                >
+                  {ALL_PRIORITIES.map((p) => (
+                    <option key={p} value={p}>
+                      {PRIORITY_META[p].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await createIssue({
+                    title: selectedPin.title,
+                    description: selectedPin.note
+                      ? `${selectedPin.note}\n\n(Created from Design Whiteboard pin by ${selectedPin.createdByName})`
+                      : `Created from Design Whiteboard pin by ${selectedPin.createdByName}`,
+                    category: convertCategory,
+                    priority: convertPriority,
+                    status: 'not_started',
+                  });
+                  setConvertSuccess('Issue created on Development Board!');
+                  setTimeout(() => setConvertSuccess(null), 3000);
+                }}
+                className="w-full py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium"
+              >
+                Create Issue from Pin
+              </button>
+              {convertSuccess && (
+                <div className="text-[11px] text-emerald-700 font-medium">{convertSuccess}</div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
               {(profile?.role === 'owner' ||
                 profile?.role === 'developer' ||
                 selectedPin.createdBy === profile?.id) && (

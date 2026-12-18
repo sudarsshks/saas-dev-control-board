@@ -1,14 +1,23 @@
 import React, { useState } from 'react';
-import { CheckCircle2, LogOut, ShieldCheck, User } from 'lucide-react';
+import { CheckCircle2, Lock, LogOut, ShieldCheck, User } from 'lucide-react';
 import { ROLE_META } from '@/lib/constants';
 import { useAuth } from '@/contexts/AuthContext';
 import { RoleBadge } from '@/components/ui/Badges';
 
 export function SettingsPage() {
-  const { profile, updateDisplayName, upgradeToVerifiedAccount, signOut } = useAuth();
+  const {
+    profile,
+    requirePasscode,
+    updateDisplayName,
+    upgradeToVerifiedAccount,
+    updateWorkspacePasscode,
+    signOut,
+  } = useAuth();
   const [displayName, setDisplayName] = useState(profile?.username ?? '');
   const [upgradeEmail, setUpgradeEmail] = useState('');
   const [upgradePassword, setUpgradePassword] = useState('');
+  const [passcodeEnabled, setPasscodeEnabled] = useState(requirePasscode);
+  const [newPasscode, setNewPasscode] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -154,6 +163,73 @@ export function SettingsPage() {
               className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium"
             >
               Link Email & Verify
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Workspace Access Code (Owner Only) */}
+      {profile.role === 'owner' && (
+        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <Lock className="h-4 w-4 text-slate-500" />
+            Team Access Code (Public URL Protection)
+          </h2>
+          <p className="text-xs text-slate-500">
+            Require a shared team passcode when new guests join from the public URL.
+          </p>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setStatusMsg(null);
+              setErrorMsg(null);
+              setSaving(true);
+              try {
+                await updateWorkspacePasscode(passcodeEnabled, newPasscode || undefined);
+                setStatusMsg(
+                  passcodeEnabled
+                    ? 'Team access code enabled and saved.'
+                    : 'Team access code disabled.'
+                );
+                setNewPasscode('');
+              } catch (err) {
+                setErrorMsg(
+                  err instanceof Error ? err.message : 'Failed to update team access code'
+                );
+              } finally {
+                setSaving(false);
+              }
+            }}
+            className="space-y-3"
+          >
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={passcodeEnabled}
+                onChange={(e) => setPasscodeEnabled(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span>Require team access code for guest sign-ins</span>
+            </label>
+            {passcodeEnabled && (
+              <input
+                type="password"
+                value={newPasscode}
+                onChange={(e) => setNewPasscode(e.target.value)}
+                placeholder={
+                  requirePasscode
+                    ? 'Enter new passcode (leave blank to keep current)'
+                    : 'Set team passcode'
+                }
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            )}
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium"
+            >
+              Save Access Settings
             </button>
           </form>
         </div>

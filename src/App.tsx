@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { ConvexProvider } from 'convex/react';
 import { convexClient } from '@/lib/convex';
@@ -10,13 +10,27 @@ import { Header } from '@/components/layout/Header';
 import { CreateIssueModal } from '@/components/issues/CreateIssueModal';
 import { IssueDetailDrawer } from '@/components/issues/IssueDetailDrawer';
 import { DevelopmentBoardPage } from '@/pages/DevelopmentBoardPage';
-import { OverviewPage } from '@/pages/OverviewPage';
-import { AllIssuesPage } from '@/pages/AllIssuesPage';
-import { ActivityHistoryPage } from '@/pages/ActivityHistoryPage';
-import { TeamMembersPage } from '@/pages/TeamMembersPage';
-import { SettingsPage } from '@/pages/SettingsPage';
-import { WhiteboardPage } from '@/pages/WhiteboardPage';
 import type { Issue, IssueStatus } from '@/types/database';
+
+// Code-split secondary pages for faster initial load
+const OverviewPage = lazy(() =>
+  import('@/pages/OverviewPage').then((m) => ({ default: m.OverviewPage }))
+);
+const AllIssuesPage = lazy(() =>
+  import('@/pages/AllIssuesPage').then((m) => ({ default: m.AllIssuesPage }))
+);
+const ActivityHistoryPage = lazy(() =>
+  import('@/pages/ActivityHistoryPage').then((m) => ({ default: m.ActivityHistoryPage }))
+);
+const TeamMembersPage = lazy(() =>
+  import('@/pages/TeamMembersPage').then((m) => ({ default: m.TeamMembersPage }))
+);
+const SettingsPage = lazy(() =>
+  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const WhiteboardPage = lazy(() =>
+  import('@/pages/WhiteboardPage').then((m) => ({ default: m.WhiteboardPage }))
+);
 
 function WorkspaceShell() {
   const { setFilters, resetFilters } = useBoard();
@@ -43,6 +57,41 @@ function WorkspaceShell() {
     navigate('/board');
   };
 
+  // Global keyboard shortcuts (C = Create issue, / = Focus search, Esc = Close modals)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === 'Escape') {
+        setCreateModalOpen(false);
+        setSelectedIssueId(null);
+        return;
+      }
+
+      if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === 'c' || e.key === 'C') {
+        e.preventDefault();
+        handleOpenCreate('not_started');
+      } else if (e.key === '/') {
+        const searchEl = document.getElementById('global-issue-search') as HTMLInputElement | null;
+        if (searchEl) {
+          e.preventDefault();
+          searchEl.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
       <Sidebar
@@ -57,38 +106,45 @@ function WorkspaceShell() {
           onOpenMobileNav={() => setMobileNavOpen(true)}
           onOpenCreateIssue={() => handleOpenCreate('not_started')}
           onSelectUrgentFilter={handleSelectUrgentFilter}
+          onSelectIssue={handleSelectIssue}
         />
 
         <main className="flex-1 p-4 lg:p-6 overflow-y-auto">
           <div className="max-w-[1440px] mx-auto">
-            <Routes>
-              <Route path="/" element={<Navigate to="/board" replace />} />
-              <Route
-                path="/overview"
-                element={<OverviewPage onSelectIssue={handleSelectIssue} />}
-              />
-              <Route
-                path="/board"
-                element={
-                  <DevelopmentBoardPage
-                    onSelectIssue={handleSelectIssue}
-                    onQuickAdd={handleOpenCreate}
-                  />
-                }
-              />
-              <Route
-                path="/issues"
-                element={<AllIssuesPage onSelectIssue={handleSelectIssue} />}
-              />
-              <Route
-                path="/activity"
-                element={<ActivityHistoryPage onSelectIssue={handleSelectIssue} />}
-              />
-              <Route path="/team" element={<TeamMembersPage />} />
-              <Route path="/whiteboard" element={<WhiteboardPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
-              <Route path="*" element={<Navigate to="/board" replace />} />
-            </Routes>
+            <Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-slate-400">Loading view...</div>
+              }
+            >
+              <Routes>
+                <Route path="/" element={<Navigate to="/board" replace />} />
+                <Route
+                  path="/overview"
+                  element={<OverviewPage onSelectIssue={handleSelectIssue} />}
+                />
+                <Route
+                  path="/board"
+                  element={
+                    <DevelopmentBoardPage
+                      onSelectIssue={handleSelectIssue}
+                      onQuickAdd={handleOpenCreate}
+                    />
+                  }
+                />
+                <Route
+                  path="/issues"
+                  element={<AllIssuesPage onSelectIssue={handleSelectIssue} />}
+                />
+                <Route
+                  path="/activity"
+                  element={<ActivityHistoryPage onSelectIssue={handleSelectIssue} />}
+                />
+                <Route path="/team" element={<TeamMembersPage />} />
+                <Route path="/whiteboard" element={<WhiteboardPage />} />
+                <Route path="/settings" element={<SettingsPage />} />
+                <Route path="*" element={<Navigate to="/board" replace />} />
+              </Routes>
+            </Suspense>
           </div>
         </main>
       </div>

@@ -60,6 +60,59 @@ function sanitizeProfile(p: Doc<'profiles'>) {
   };
 }
 
+export const getWorkspaceAccessInfo = query({
+  args: {},
+  handler: async (ctx) => {
+    const settings = await ctx.db.query('workspaceSettings').first();
+    return {
+      requirePasscode: Boolean(settings?.requirePasscode && settings?.passcodeHash),
+    };
+  },
+});
+
+export const updateWorkspacePasscode = mutation({
+  args: {
+    sessionToken: v.string(),
+    requirePasscode: v.boolean(),
+    passcode: v.optional(v.string()),
+  },
+  handler: async (ctx, { sessionToken, requirePasscode, passcode }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    if (caller.role !== 'owner') {
+      throw new Error('Only board owners can configure the team access code.');
+    }
+
+    const existing = await ctx.db.query('workspaceSettings').first();
+    let nextHash = existing?.passcodeHash;
+
+    if (requirePasscode) {
+      const trimmed = passcode?.trim() ?? '';
+      if (!trimmed && !nextHash) {
+        throw new Error('Please enter a team access code.');
+      }
+      if (trimmed) {
+        const salt = generateRandomToken().slice(0, 16);
+        nextHash = await hashPassword(trimmed, salt);
+      }
+    }
+
+    const now = Date.now();
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        requirePasscode,
+        passcodeHash: nextHash,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.insert('workspaceSettings', {
+        requirePasscode,
+        passcodeHash: nextHash,
+        updatedAt: now,
+      });
+    }
+  },
+});
+
 export const getSessionProfile = query({
   args: { sessionToken: v.optional(v.string()) },
   handler: async (ctx, { sessionToken }) => {
@@ -78,9 +131,10 @@ export const getSessionProfile = query({
 export const continueAsGuest = mutation({
   args: {
     username: v.string(),
+    passcode: v.optional(v.string()),
     existingSessionToken: v.optional(v.string()),
   },
-  handler: async (ctx, { username, existingSessionToken }) => {
+  handler: async (ctx, { username, passcode, existingSessionToken }) => {
     const trimmed = username.trim();
     if (trimmed.length < 2 || trimmed.length > 60) {
       throw new Error('Display name must be between 2 and 60 characters.');
@@ -112,6 +166,15 @@ export const continueAsGuest = mutation({
             return { sessionToken: existingSessionToken, profile: sanitizeProfile(updated) };
           }
         }
+      }
+    }
+
+    const settings = await ctx.db.query('workspaceSettings').first();
+    if (settings?.requirePasscode && settings.passcodeHash && !(isSudar && !hasSudarOwner)) {
+      const provided = passcode?.trim() ?? '';
+      const validPasscode = await verifyPassword(provided, settings.passcodeHash);
+      if (!validPasscode) {
+        throw new Error('Invalid team access code. Ask your board admin for the passcode.');
       }
     }
 

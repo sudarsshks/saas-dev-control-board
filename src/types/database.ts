@@ -49,6 +49,17 @@ export interface Issue {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  comment_count?: number;
+  attachment_count?: number;
+}
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  message: string;
+  issue_id: string | null;
+  is_read: boolean;
+  created_at: string;
 }
 
 export interface IssueComment {

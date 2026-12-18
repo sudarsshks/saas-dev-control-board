@@ -150,6 +150,15 @@ export const getWhiteboard = query({
             .collect()
         ).filter((p) => p.boardId === undefined);
 
+    const boardKey = boardId ? String(boardId) : 'team';
+    const now = Date.now();
+    const cursors = (
+      await ctx.db
+        .query('whiteboardCursors')
+        .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
+        .collect()
+    ).filter((c) => now - c.updatedAt < 8000);
+
     return {
       elements: elements
         .sort((a, b) => a.createdAt - b.createdAt)
@@ -184,7 +193,50 @@ export const getWhiteboard = query({
           createdAt: pin.createdAt,
           updatedAt: pin.updatedAt,
         })),
+      cursors: cursors.map((c) => ({
+        userId: c.userId,
+        username: c.username,
+        x: c.x,
+        y: c.y,
+      })),
     };
+  },
+});
+
+export const updateCursor = mutation({
+  args: {
+    sessionToken: v.string(),
+    boardId: v.optional(v.id('whiteboardBoards')),
+    x: v.number(),
+    y: v.number(),
+  },
+  handler: async (ctx, { sessionToken, boardId, x, y }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const boardKey = boardId ? String(boardId) : 'team';
+    const existing = await ctx.db
+      .query('whiteboardCursors')
+      .withIndex('by_userId', (q) => q.eq('userId', caller._id))
+      .first();
+
+    const now = Date.now();
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        boardKey,
+        username: caller.username,
+        x,
+        y,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.insert('whiteboardCursors', {
+        boardKey,
+        userId: caller._id,
+        username: caller.username,
+        x,
+        y,
+        updatedAt: now,
+      });
+    }
   },
 });
 

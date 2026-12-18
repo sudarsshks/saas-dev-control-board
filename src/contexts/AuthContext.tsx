@@ -12,7 +12,9 @@ interface AuthContextValue {
   loading: boolean;
   error: string | null;
   isConfigured: boolean;
-  continueAsGuest: (username: string) => Promise<void>;
+  requirePasscode: boolean;
+  continueAsGuest: (username: string, passcode?: string) => Promise<void>;
+  updateWorkspacePasscode: (requirePasscode: boolean, passcode?: string) => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string, username: string) => Promise<void>;
   upgradeToVerifiedAccount: (email: string, password: string) => Promise<void>;
@@ -33,10 +35,16 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
     sessionToken ? { sessionToken } : 'skip'
   ) as Profile | null | undefined;
 
+  const accessInfo = useQuery(anyApi.auth.getWorkspaceAccessInfo, {}) as
+    | { requirePasscode: boolean }
+    | undefined;
+  const requirePasscode = accessInfo?.requirePasscode ?? false;
+
   const loading = Boolean(sessionToken) && queriedProfile === undefined;
   const profile = sessionToken ? queriedProfile ?? null : null;
 
   const mContinueAsGuest = useMutation(anyApi.auth.continueAsGuest);
+  const mUpdateWorkspacePasscode = useMutation(anyApi.auth.updateWorkspacePasscode);
   const mSignIn = useMutation(anyApi.auth.signInWithEmail);
   const mSignUp = useMutation(anyApi.auth.signUpWithEmail);
   const mUpgrade = useMutation(anyApi.auth.upgradeToVerifiedAccount);
@@ -49,15 +57,28 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const continueAsGuest = useCallback(
-    async (username: string) => {
+    async (username: string, passcode?: string) => {
       setError(null);
       const res = await mContinueAsGuest({
         username,
+        ...(passcode ? { passcode } : {}),
         existingSessionToken: sessionToken ?? undefined,
       });
       persistToken(res.sessionToken);
     },
     [mContinueAsGuest, sessionToken]
+  );
+
+  const updateWorkspacePasscode = useCallback(
+    async (nextRequire: boolean, passcode?: string) => {
+      if (!sessionToken) throw new Error('Not authenticated');
+      await mUpdateWorkspacePasscode({
+        sessionToken,
+        requirePasscode: nextRequire,
+        ...(passcode !== undefined ? { passcode } : {}),
+      });
+    },
+    [mUpdateWorkspacePasscode, sessionToken]
   );
 
   const signInWithEmail = useCallback(
@@ -116,7 +137,9 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
         loading,
         error,
         isConfigured: true,
+        requirePasscode,
         continueAsGuest,
+        updateWorkspacePasscode,
         signInWithEmail,
         signUpWithEmail,
         upgradeToVerifiedAccount,
@@ -139,7 +162,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           loading: false,
           error: null,
           isConfigured: false,
+          requirePasscode: false,
           continueAsGuest: async () => {
+            throw new Error('Convex is not configured');
+          },
+          updateWorkspacePasscode: async () => {
             throw new Error('Convex is not configured');
           },
           signInWithEmail: async () => {

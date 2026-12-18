@@ -61,10 +61,11 @@ export function FilterBar({ matchingCount, showStatusFilter = true }: FilterBarP
         <div className="relative flex-1 min-w-[200px]">
           <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
+            id="global-issue-search"
             type="text"
             value={filters.search}
             onChange={(e) => setFilters((prev) => ({ ...prev, search: e.target.value }))}
-            placeholder="Search issues by title, description, or keyword..."
+            placeholder="Search issues (press / to focus)..."
             className="w-full pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-slate-900/10"
           />
         </div>

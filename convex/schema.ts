@@ -171,4 +171,30 @@ export default defineSchema({
   })
     .index('by_createdAt', ['createdAt'])
     .index('by_boardId', ['boardId']),
+
+  whiteboardCursors: defineTable({
+    boardKey: v.string(), // 'team' or boardId string
+    userId: v.id('profiles'),
+    username: v.string(),
+    x: v.number(),
+    y: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_boardKey', ['boardKey'])
+    .index('by_userId', ['userId']),
+
+  notifications: defineTable({
+    userId: v.id('profiles'),
+    title: v.string(),
+    message: v.string(),
+    issueId: v.optional(v.id('issues')),
+    isRead: v.boolean(),
+    createdAt: v.number(),
+  }).index('by_userId', ['userId', 'createdAt']),
+
+  workspaceSettings: defineTable({
+    requirePasscode: v.boolean(),
+    passcodeHash: v.optional(v.string()),
+    updatedAt: v.number(),
+  }),
 });

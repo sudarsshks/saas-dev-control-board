@@ -1,6 +1,6 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { GripVertical, User } from 'lucide-react';
+import { GripVertical, MessageSquare, Paperclip, User } from 'lucide-react';
 import { PRIORITY_META } from '@/lib/constants';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import { CategoryBadge, PriorityBadge } from '@/components/ui/Badges';
@@ -97,6 +97,18 @@ export function IssueCard({ issue, onSelect, isOverlay = false }: IssueCardProps
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {(issue.comment_count ?? 0) > 0 && (
+            <span className="inline-flex items-center gap-0.5 text-slate-500" title="Comments">
+              <MessageSquare className="h-3 w-3" />
+              <span>{issue.comment_count}</span>
+            </span>
+          )}
+          {(issue.attachment_count ?? 0) > 0 && (
+            <span className="inline-flex items-center gap-0.5 text-slate-500" title="Attachments">
+              <Paperclip className="h-3 w-3" />
+              <span>{issue.attachment_count}</span>
+            </span>
+          )}
           <span className="hidden sm:inline text-slate-400">
             by {creator?.username ?? 'Unknown'}
           </span>

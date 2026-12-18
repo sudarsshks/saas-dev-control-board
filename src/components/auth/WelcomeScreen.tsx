@@ -3,9 +3,11 @@ import { AlertCircle, ArrowRight, CheckCircle2, Mail, ShieldCheck, User } from '
 import { useAuth } from '@/contexts/AuthContext';
 
 export function WelcomeScreen() {
-  const { continueAsGuest, signInWithEmail, signUpWithEmail, isConfigured } = useAuth();
+  const { continueAsGuest, signInWithEmail, signUpWithEmail, isConfigured, requirePasscode } =
+    useAuth();
   const [mode, setMode] = useState<'quick' | 'signin' | 'signup'>('quick');
   const [username, setUsername] = useState('');
+  const [passcode, setPasscode] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -52,7 +54,7 @@ export function WelcomeScreen() {
 
     try {
       if (mode === 'quick') {
-        await continueAsGuest(username);
+        await continueAsGuest(username, passcode);
       } else if (mode === 'signin') {
         await signInWithEmail(email, password);
       } else {
@@ -150,6 +152,26 @@ export function WelcomeScreen() {
                     autoFocus
                   />
                 </div>
+              </div>
+            )}
+
+            {mode === 'quick' && requirePasscode && (
+              <div>
+                <label
+                  htmlFor="passcode-input"
+                  className="block text-sm font-medium text-slate-700 mb-1.5"
+                >
+                  Team Access Code
+                </label>
+                <input
+                  id="passcode-input"
+                  type="password"
+                  required
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder="Enter workspace passcode"
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
+                />
               </div>
             )}
 

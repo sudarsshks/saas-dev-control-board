@@ -9,7 +9,11 @@ import {
 } from './schema';
 import { requireSessionProfile } from './auth';
 
-function mapIssue(i: Doc<'issues'>) {
+function mapIssue(
+  i: Doc<'issues'>,
+  commentCount = 0,
+  attachmentCount = 0
+) {
   return {
     id: i._id,
     title: i.title,
@@ -23,6 +27,8 @@ function mapIssue(i: Doc<'issues'>) {
     created_at: new Date(i.createdAt).toISOString(),
     updated_at: new Date(i.updatedAt).toISOString(),
     deleted_at: i.deletedAt ? new Date(i.deletedAt).toISOString() : null,
+    comment_count: commentCount,
+    attachment_count: attachmentCount,
   };
 }
 
@@ -83,8 +89,28 @@ export const getBoardData = query({
     const invitations =
       caller.role === 'owner' ? await ctx.db.query('teamInvitations').collect() : [];
 
+    const allComments = await ctx.db.query('comments').collect();
+    const commentCounts = new Map<string, number>();
+    for (const c of allComments) {
+      commentCounts.set(c.issueId, (commentCounts.get(c.issueId) ?? 0) + 1);
+    }
+
+    const allAttachments = await ctx.db.query('attachments').collect();
+    const attachmentCounts = new Map<string, number>();
+    for (const a of allAttachments) {
+      attachmentCounts.set(a.issueId, (attachmentCounts.get(a.issueId) ?? 0) + 1);
+    }
+
+    const notifications = await ctx.db
+      .query('notifications')
+      .withIndex('by_userId', (q) => q.eq('userId', caller._id))
+      .order('desc')
+      .take(30);
+
     return {
-      issues: visibleIssues.map(mapIssue),
+      issues: visibleIssues.map((i) =>
+        mapIssue(i, commentCounts.get(i._id) ?? 0, attachmentCounts.get(i._id) ?? 0)
+      ),
       profiles: sortedProfiles.map(mapProfile),
       activityLogs: logs.map(mapActivityLog),
       invitations: invitations.map((inv) => ({
@@ -94,6 +120,14 @@ export const getBoardData = query({
         invited_by: inv.invitedBy,
         accepted_at: inv.acceptedAt ? new Date(inv.acceptedAt).toISOString() : null,
         created_at: new Date(inv.createdAt).toISOString(),
+      })),
+      notifications: notifications.map((n) => ({
+        id: n._id,
+        title: n.title,
+        message: n.message,
+        issue_id: n.issueId ?? null,
+        is_read: n.isRead,
+        created_at: new Date(n.createdAt).toISOString(),
       })),
     };
   },
@@ -142,6 +176,40 @@ export const createIssue = mutation({
       newValue: status,
       createdAt: now,
     });
+
+    // Notify assignee
+    if (args.assignedTo && args.assignedTo !== caller._id) {
+      await ctx.db.insert('notifications', {
+        userId: args.assignedTo,
+        title: 'Assigned to issue',
+        message: `${caller.username} assigned you to "${title}"`,
+        issueId,
+        isRead: false,
+        createdAt: now,
+      });
+    }
+
+    // Notify owners & developers if Critical
+    if (priority === 'critical') {
+      const allProfiles = await ctx.db.query('profiles').collect();
+      for (const p of allProfiles) {
+        if (
+          p.isActive &&
+          p._id !== caller._id &&
+          p._id !== args.assignedTo &&
+          (p.role === 'owner' || p.role === 'developer')
+        ) {
+          await ctx.db.insert('notifications', {
+            userId: p._id,
+            title: 'Critical Issue Reported',
+            message: `${caller.username} reported critical issue "${title}"`,
+            issueId,
+            isRead: false,
+            createdAt: now,
+          });
+        }
+      }
+    }
 
     const created = await ctx.db.get(issueId);
     return mapIssue(created!);
@@ -257,6 +325,17 @@ export const updateIssue = mutation({
           newValue: newProfile?.username ?? 'Unassigned',
           createdAt: now,
         });
+
+        if (nextAssignee && nextAssignee !== caller._id) {
+          await ctx.db.insert('notifications', {
+            userId: nextAssignee,
+            title: 'Issue Assigned',
+            message: `${caller.username} assigned you to "${nextTitle}"`,
+            issueId: existing._id,
+            isRead: false,
+            createdAt: now,
+          });
+        }
       }
     }
 
@@ -404,6 +483,35 @@ export const addComment = mutation({
       newValue: trimmed.slice(0, 120),
       createdAt: now,
     });
+
+    // Notify @mentioned team members
+    const mentionMatches = Array.from(trimmed.matchAll(/@([a-zA-Z0-9_-]+)/g)).map((m) =>
+      m[1].toLowerCase()
+    );
+    if (mentionMatches.length > 0) {
+      const allProfiles = await ctx.db.query('profiles').collect();
+      const notified = new Set<string>();
+      for (const p of allProfiles) {
+        const handle = p.username.trim().toLowerCase().replace(/\s+/g, '');
+        if (
+          p.isActive &&
+          p._id !== caller._id &&
+          !notified.has(p._id) &&
+          (mentionMatches.includes(p.username.trim().toLowerCase()) ||
+            mentionMatches.includes(handle))
+        ) {
+          notified.add(p._id);
+          await ctx.db.insert('notifications', {
+            userId: p._id,
+            title: 'Mentioned in comment',
+            message: `${caller.username} mentioned you on "${issue.title}"`,
+            issueId,
+            isRead: false,
+            createdAt: now,
+          });
+        }
+      }
+    }
 
     return {
       id,
@@ -613,5 +721,105 @@ export const inviteMember = mutation({
       accepted_at: null,
       created_at: new Date(now).toISOString(),
     };
+  },
+});
+
+export const markNotificationRead = mutation({
+  args: {
+    sessionToken: v.string(),
+    notificationId: v.id('notifications'),
+  },
+  handler: async (ctx, { sessionToken, notificationId }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const notif = await ctx.db.get(notificationId);
+    if (notif && notif.userId === caller._id) {
+      await ctx.db.patch(notificationId, { isRead: true });
+    }
+  },
+});
+
+export const markAllNotificationsRead = mutation({
+  args: { sessionToken: v.string() },
+  handler: async (ctx, { sessionToken }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const notifs = await ctx.db
+      .query('notifications')
+      .withIndex('by_userId', (q) => q.eq('userId', caller._id))
+      .collect();
+    for (const n of notifs) {
+      if (!n.isRead) {
+        await ctx.db.patch(n._id, { isRead: true });
+      }
+    }
+  },
+});
+
+export const bulkUpdateIssues = mutation({
+  args: {
+    sessionToken: v.string(),
+    issueIds: v.array(v.id('issues')),
+    status: v.optional(statusValidator),
+    priority: v.optional(priorityValidator),
+    assignedTo: v.optional(v.union(v.id('profiles'), v.null())),
+  },
+  handler: async (ctx, { sessionToken, issueIds, status, priority, assignedTo }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    if (caller.role !== 'owner' && caller.role !== 'developer') {
+      throw new Error('Only owners and developers can perform bulk issue updates.');
+    }
+
+    const now = Date.now();
+    for (const id of issueIds) {
+      const existing = await ctx.db.get(id);
+      if (!existing || existing.deletedAt !== undefined) continue;
+
+      const patch: Partial<Doc<'issues'>> = { updatedAt: now };
+      if (status !== undefined && status !== existing.status) {
+        patch.status = status;
+        await ctx.db.insert('activityLogs', {
+          issueId: id,
+          userId: caller._id,
+          usernameSnapshot: caller.username,
+          issueTitleSnapshot: existing.title,
+          actionType: 'status_changed',
+          oldValue: existing.status,
+          newValue: status,
+          createdAt: now,
+        });
+      }
+      if (priority !== undefined && priority !== existing.priority) {
+        patch.priority = priority;
+        await ctx.db.insert('activityLogs', {
+          issueId: id,
+          userId: caller._id,
+          usernameSnapshot: caller.username,
+          issueTitleSnapshot: existing.title,
+          actionType: 'priority_changed',
+          oldValue: existing.priority,
+          newValue: priority,
+          createdAt: now,
+        });
+      }
+      if (assignedTo !== undefined) {
+        const nextAssignee = assignedTo === null ? undefined : assignedTo;
+        if (nextAssignee !== existing.assignedTo) {
+          patch.assignedTo = nextAssignee;
+          const oldProfile = existing.assignedTo ? await ctx.db.get(existing.assignedTo) : null;
+          const newProfile = nextAssignee ? await ctx.db.get(nextAssignee) : null;
+          await ctx.db.insert('activityLogs', {
+            issueId: id,
+            userId: caller._id,
+            usernameSnapshot: caller.username,
+            issueTitleSnapshot: existing.title,
+            actionType: 'assignment_changed',
+            oldValue: oldProfile?.username ?? 'Unassigned',
+            newValue: newProfile?.username ?? 'Unassigned',
+            createdAt: now,
+          });
+        }
+      }
+
+      await ctx.db.patch(id, patch);
+    }
   },
 });

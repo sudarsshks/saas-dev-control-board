@@ -11,6 +11,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { validateAttachmentFile } from '@/lib/utils';
 import type {
   ActivityLog,
+  AppNotification,
   Issue,
   IssueAttachment,
   IssueCategory,
@@ -50,6 +51,7 @@ interface BoardContextValue {
   profiles: Profile[];
   activityLogs: ActivityLog[];
   invitations: TeamInvitation[];
+  notifications: AppNotification[];
   filters: IssueFilters;
   setFilters: React.Dispatch<React.SetStateAction<IssueFilters>>;
   resetFilters: () => void;
@@ -70,6 +72,12 @@ interface BoardContextValue {
   toggleMemberActive: (memberId: string, isActive: boolean) => Promise<void>;
   permanentlyDeleteMember: (memberId: string) => Promise<void>;
   inviteMember: (email: string, role: UserRole) => Promise<TeamInvitation>;
+  markNotificationRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  bulkUpdateIssues: (
+    issueIds: string[],
+    patch: { status?: IssueStatus; priority?: IssuePriority; assignedTo?: string | null }
+  ) => Promise<void>;
   getProfileById: (id: string | null) => Profile | undefined;
 }
 
@@ -90,6 +98,7 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
         profiles: Profile[];
         activityLogs: ActivityLog[];
         invitations: TeamInvitation[];
+        notifications?: AppNotification[];
       }
     | undefined;
 
@@ -101,6 +110,7 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
   const profiles = boardData?.profiles ?? [];
   const activityLogs = boardData?.activityLogs ?? [];
   const invitations = boardData?.invitations ?? [];
+  const notifications = boardData?.notifications ?? [];
 
   const mCreateIssue = useMutation(anyApi.board.createIssue);
   const mUpdateIssue = useMutation(anyApi.board.updateIssue);
@@ -114,6 +124,9 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
   const mToggleMemberActive = useMutation(anyApi.board.toggleMemberActive);
   const mPermanentlyDeleteMember = useMutation(anyApi.board.permanentlyDeleteMember);
   const mInviteMember = useMutation(anyApi.board.inviteMember);
+  const mMarkNotificationRead = useMutation(anyApi.board.markNotificationRead);
+  const mMarkAllNotificationsRead = useMutation(anyApi.board.markAllNotificationsRead);
+  const mBulkUpdateIssues = useMutation(anyApi.board.bulkUpdateIssues);
 
   const profileMap = useMemo(() => {
     const map = new Map<string, Profile>();
@@ -291,6 +304,36 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
     [mInviteMember, sessionToken]
   );
 
+  const markNotificationRead = useCallback(
+    async (notificationId: string) => {
+      if (!sessionToken) return;
+      await mMarkNotificationRead({ sessionToken, notificationId });
+    },
+    [mMarkNotificationRead, sessionToken]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    if (!sessionToken) return;
+    await mMarkAllNotificationsRead({ sessionToken });
+  }, [mMarkAllNotificationsRead, sessionToken]);
+
+  const bulkUpdateIssues = useCallback(
+    async (
+      issueIds: string[],
+      patch: { status?: IssueStatus; priority?: IssuePriority; assignedTo?: string | null }
+    ) => {
+      if (!sessionToken) throw new Error('Not authenticated');
+      await mBulkUpdateIssues({
+        sessionToken,
+        issueIds,
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+        ...(patch.assignedTo !== undefined ? { assignedTo: patch.assignedTo } : {}),
+      });
+    },
+    [mBulkUpdateIssues, sessionToken]
+  );
+
   return (
     <BoardContext.Provider
       value={{
@@ -298,6 +341,7 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
         profiles,
         activityLogs,
         invitations,
+        notifications,
         filters,
         setFilters,
         resetFilters,
@@ -318,6 +362,9 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
         toggleMemberActive,
         permanentlyDeleteMember,
         inviteMember,
+        markNotificationRead,
+        markAllNotificationsRead,
+        bulkUpdateIssues,
         getProfileById,
       }}
     >
