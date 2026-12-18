@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { RotateCcw, Trash2 } from 'lucide-react';
 import { canDeleteOrRestoreIssue } from '@/lib/permissions';
-import { filterAndSortIssues, formatRelativeTime } from '@/lib/utils';
+import { cn, filterAndSortIssues, formatRelativeTime } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { useBoard } from '@/contexts/BoardContext';
 import { FilterBar } from '@/components/board/FilterBar';
@@ -12,21 +12,30 @@ interface AllIssuesPageProps {
   onSelectIssue: (issue: Issue) => void;
 }
 
+type DeletedFilterMode = 'active' | 'deleted' | 'all';
+
 export function AllIssuesPage({ onSelectIssue }: AllIssuesPageProps) {
   const { profile } = useAuth();
   const { issues, filters, getProfileById, restoreIssue } = useBoard();
-  const [showDeleted, setShowDeleted] = useState(false);
+  const [deletedFilter, setDeletedFilter] = useState<DeletedFilterMode>('active');
 
   const isOwner = canDeleteOrRestoreIssue(profile);
-
-  const filteredIssues = useMemo(
-    () =>
-      filterAndSortIssues(issues, {
-        ...filters,
-        includeDeleted: isOwner && showDeleted,
-      }),
-    [issues, filters, isOwner, showDeleted]
+  const deletedCount = useMemo(
+    () => issues.filter((i) => i.deleted_at !== null).length,
+    [issues]
   );
+
+  const filteredIssues = useMemo(() => {
+    const base = filterAndSortIssues(issues, {
+      ...filters,
+      includeDeleted: isOwner && deletedFilter !== 'active',
+    });
+
+    if (isOwner && deletedFilter === 'deleted') {
+      return base.filter((i) => i.deleted_at !== null);
+    }
+    return base;
+  }, [issues, filters, isOwner, deletedFilter]);
 
   return (
     <div className="space-y-4">
@@ -39,15 +48,30 @@ export function AllIssuesPage({ onSelectIssue }: AllIssuesPageProps) {
         </div>
 
         {isOwner && (
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 bg-white px-3 py-1.5 rounded-lg border border-slate-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showDeleted}
-              onChange={(e) => setShowDeleted(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            <span>Include Soft-Deleted Issues</span>
-          </label>
+          <div className="inline-flex rounded-xl bg-slate-200/70 p-1">
+            {(
+              [
+                { id: 'active', label: 'Active' },
+                { id: 'deleted', label: `Deleted (${deletedCount})` },
+                { id: 'all', label: 'All' },
+              ] as { id: DeletedFilterMode; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setDeletedFilter(opt.id)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors',
+                  deletedFilter === opt.id
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                )}
+              >
+                {opt.id === 'deleted' && <Trash2 className="h-3 w-3 text-red-500" />}
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
@@ -64,7 +88,9 @@ export function AllIssuesPage({ onSelectIssue }: AllIssuesPageProps) {
                 <th className="py-3 px-3">Status</th>
                 <th className="py-3 px-3">Assignee</th>
                 <th className="py-3 px-3">Updated</th>
-                {isOwner && showDeleted && <th className="py-3 px-3 text-right">Actions</th>}
+                {isOwner && deletedFilter !== 'active' && (
+                  <th className="py-3 px-3 text-right">Actions</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
@@ -105,7 +131,7 @@ export function AllIssuesPage({ onSelectIssue }: AllIssuesPageProps) {
                     <td className="py-3 px-3 whitespace-nowrap text-xs text-slate-500">
                       {formatRelativeTime(issue.updated_at)}
                     </td>
-                    {isOwner && showDeleted && (
+                    {isOwner && deletedFilter !== 'active' && (
                       <td
                         className="py-3 px-3 text-right whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
