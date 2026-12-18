@@ -1,6 +1,7 @@
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
+import { paperTypeValidator } from './schema';
 import { requireSessionProfile } from './auth';
 
 async function assertBoardDrawPermission(
@@ -120,7 +121,149 @@ export const deletePersonalBoard = mutation({
       await ctx.db.delete(pin._id);
     }
 
+    const pages = await ctx.db
+      .query('whiteboardPages')
+      .withIndex('by_boardKey', (q) => q.eq('boardKey', String(boardId)))
+      .collect();
+    for (const p of pages) {
+      await ctx.db.delete(p._id);
+    }
+
     await ctx.db.delete(boardId);
+  },
+});
+
+export const addPage = mutation({
+  args: {
+    sessionToken: v.string(),
+    boardId: v.optional(v.id('whiteboardBoards')),
+    paperType: paperTypeValidator,
+    title: v.optional(v.string()),
+  },
+  handler: async (ctx, { sessionToken, boardId, paperType, title }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    await assertBoardDrawPermission(ctx, caller, boardId);
+
+    const boardKey = boardId ? String(boardId) : 'team';
+    const existingPages = await ctx.db
+      .query('whiteboardPages')
+      .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
+      .collect();
+
+    const now = Date.now();
+    // If no Page 1 record exists yet, materialize Page 1 so existing drawings stay on Page 1
+    if (existingPages.length === 0) {
+      await ctx.db.insert('whiteboardPages', {
+        boardKey,
+        pageNumber: 1,
+        title: 'Page 1',
+        paperType: 'dot',
+        createdBy: caller._id,
+        createdAt: now - 1,
+      });
+    }
+
+    const nextNumber =
+      existingPages.length === 0
+        ? 2
+        : Math.max(...existingPages.map((p) => p.pageNumber)) + 1;
+
+    const pageId = await ctx.db.insert('whiteboardPages', {
+      boardKey,
+      pageNumber: nextNumber,
+      title: title?.trim() || `Page ${nextNumber}`,
+      paperType,
+      createdBy: caller._id,
+      createdAt: now,
+    });
+
+    if (boardId) {
+      await ctx.db.patch(boardId, { updatedAt: now });
+    }
+    return pageId;
+  },
+});
+
+export const updatePagePaperType = mutation({
+  args: {
+    sessionToken: v.string(),
+    boardId: v.optional(v.id('whiteboardBoards')),
+    pageId: v.optional(v.id('whiteboardPages')),
+    paperType: paperTypeValidator,
+  },
+  handler: async (ctx, { sessionToken, boardId, pageId, paperType }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    await assertBoardDrawPermission(ctx, caller, boardId);
+
+    if (pageId) {
+      await ctx.db.patch(pageId, { paperType });
+      return pageId;
+    }
+
+    const boardKey = boardId ? String(boardId) : 'team';
+    const existingFirst = await ctx.db
+      .query('whiteboardPages')
+      .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
+      .first();
+
+    if (existingFirst) {
+      await ctx.db.patch(existingFirst._id, { paperType });
+      return existingFirst._id;
+    }
+
+    return await ctx.db.insert('whiteboardPages', {
+      boardKey,
+      pageNumber: 1,
+      title: 'Page 1',
+      paperType,
+      createdBy: caller._id,
+      createdAt: Date.now(),
+    });
+  },
+});
+
+export const deletePage = mutation({
+  args: {
+    sessionToken: v.string(),
+    pageId: v.id('whiteboardPages'),
+  },
+  handler: async (ctx, { sessionToken, pageId }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const page = await ctx.db.get(pageId);
+    if (!page) return;
+
+    const boardId =
+      page.boardKey === 'team' ? undefined : (page.boardKey as Id<'whiteboardBoards'>);
+    await assertBoardDrawPermission(ctx, caller, boardId);
+
+    const siblingPages = await ctx.db
+      .query('whiteboardPages')
+      .withIndex('by_boardKey', (q) => q.eq('boardKey', page.boardKey))
+      .collect();
+    if (siblingPages.length <= 1) {
+      throw new Error('Cannot delete the only remaining page.');
+    }
+
+    const elements = await ctx.db
+      .query('whiteboardElements')
+      .withIndex('by_pageId', (q) => q.eq('pageId', pageId))
+      .collect();
+    for (const el of elements) {
+      if (el.storageId) {
+        await ctx.storage.delete(el.storageId);
+      }
+      await ctx.db.delete(el._id);
+    }
+
+    const pins = await ctx.db
+      .query('whiteboardPins')
+      .withIndex('by_pageId', (q) => q.eq('pageId', pageId))
+      .collect();
+    for (const p of pins) {
+      await ctx.db.delete(p._id);
+    }
+
+    await ctx.db.delete(pageId);
   },
 });
 
@@ -128,11 +271,25 @@ export const getWhiteboard = query({
   args: {
     sessionToken: v.string(),
     boardId: v.optional(v.id('whiteboardBoards')),
+    pageId: v.optional(v.id('whiteboardPages')),
   },
-  handler: async (ctx, { sessionToken, boardId }) => {
+  handler: async (ctx, { sessionToken, boardId, pageId }) => {
     await requireSessionProfile(ctx, sessionToken);
 
-    const elements = boardId
+    const boardKey = boardId ? String(boardId) : 'team';
+    const rawPages = await ctx.db
+      .query('whiteboardPages')
+      .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
+      .collect();
+    const sortedPages = rawPages.sort((a, b) => a.pageNumber - b.pageNumber);
+
+    const activePage = pageId
+      ? sortedPages.find((p) => p._id === pageId) ?? sortedPages[0]
+      : sortedPages[0];
+    const isFirstPage =
+      !activePage || (sortedPages.length > 0 && activePage._id === sortedPages[0]._id);
+
+    const boardElements = boardId
       ? await ctx.db
           .query('whiteboardElements')
           .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
@@ -145,7 +302,13 @@ export const getWhiteboard = query({
             .collect()
         ).filter((el) => el.boardId === undefined);
 
-    const pins = boardId
+    const elements = boardElements.filter((el) => {
+      if (!activePage) return el.pageId === undefined;
+      if (isFirstPage) return el.pageId === activePage._id || el.pageId === undefined;
+      return el.pageId === activePage._id;
+    });
+
+    const boardPins = boardId
       ? await ctx.db
           .query('whiteboardPins')
           .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
@@ -158,7 +321,12 @@ export const getWhiteboard = query({
             .collect()
         ).filter((p) => p.boardId === undefined);
 
-    const boardKey = boardId ? String(boardId) : 'team';
+    const pins = boardPins.filter((p) => {
+      if (!activePage) return p.pageId === undefined;
+      if (isFirstPage) return p.pageId === activePage._id || p.pageId === undefined;
+      return p.pageId === activePage._id;
+    });
+
     const now = Date.now();
     const cursors = (
       await ctx.db
@@ -173,6 +341,7 @@ export const getWhiteboard = query({
         .map(async (el) => ({
           id: el._id,
           boardId: el.boardId ?? null,
+          pageId: el.pageId ?? null,
           type: el.type,
           points: el.points ?? [],
           x: el.x,
@@ -190,6 +359,23 @@ export const getWhiteboard = query({
     );
 
     return {
+      pages:
+        sortedPages.length > 0
+          ? sortedPages.map((pg) => ({
+              id: pg._id,
+              pageNumber: pg.pageNumber,
+              title: pg.title,
+              paperType: pg.paperType,
+            }))
+          : [
+              {
+                id: null,
+                pageNumber: 1,
+                title: 'Page 1',
+                paperType: 'dot' as const,
+              },
+            ],
+      activePaperType: activePage?.paperType ?? ('dot' as const),
       elements: resolvedElements,
       pins: pins
         .sort((a, b) => a.createdAt - b.createdAt)
@@ -257,6 +443,7 @@ export const addElement = mutation({
   args: {
     sessionToken: v.string(),
     boardId: v.optional(v.id('whiteboardBoards')),
+    pageId: v.optional(v.id('whiteboardPages')),
     type: v.union(
       v.literal('pen'),
       v.literal('rect'),
@@ -287,6 +474,7 @@ export const addElement = mutation({
 
     return await ctx.db.insert('whiteboardElements', {
       boardId: args.boardId,
+      pageId: args.pageId,
       type: args.type,
       points: args.points,
       x: args.x,
@@ -404,6 +592,7 @@ export const addPin = mutation({
   args: {
     sessionToken: v.string(),
     boardId: v.optional(v.id('whiteboardBoards')),
+    pageId: v.optional(v.id('whiteboardPages')),
     x: v.number(),
     y: v.number(),
     title: v.string(),
@@ -423,6 +612,7 @@ export const addPin = mutation({
     const now = Date.now();
     return await ctx.db.insert('whiteboardPins', {
       boardId: args.boardId,
+      pageId: args.pageId,
       x: args.x,
       y: args.y,
       title,

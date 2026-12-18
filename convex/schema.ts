@@ -29,6 +29,15 @@ export const roleValidator = v.union(
   v.literal('collaborator')
 );
 
+export const paperTypeValidator = v.union(
+  v.literal('dot'),
+  v.literal('lined'),
+  v.literal('unruled'),
+  v.literal('grid'),
+  v.literal('chequered'),
+  v.literal('observation')
+);
+
 export const actionTypeValidator = v.union(
   v.literal('issue_created'),
   v.literal('issue_updated'),
@@ -129,8 +138,18 @@ export default defineSchema({
     updatedAt: v.number(),
   }).index('by_ownerId', ['ownerId']),
 
+  whiteboardPages: defineTable({
+    boardKey: v.string(), // 'team' or boardId string
+    pageNumber: v.number(),
+    title: v.string(),
+    paperType: paperTypeValidator,
+    createdBy: v.id('profiles'),
+    createdAt: v.number(),
+  }).index('by_boardKey', ['boardKey', 'pageNumber']),
+
   whiteboardElements: defineTable({
     boardId: v.optional(v.id('whiteboardBoards')),
+    pageId: v.optional(v.id('whiteboardPages')),
     type: v.union(
       v.literal('pen'),
       v.literal('rect'),
@@ -154,10 +173,12 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index('by_createdAt', ['createdAt'])
-    .index('by_boardId', ['boardId']),
+    .index('by_boardId', ['boardId'])
+    .index('by_pageId', ['pageId']),
 
   whiteboardPins: defineTable({
     boardId: v.optional(v.id('whiteboardBoards')),
+    pageId: v.optional(v.id('whiteboardPages')),
     x: v.number(),
     y: v.number(),
     title: v.string(),
@@ -174,7 +195,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index('by_createdAt', ['createdAt'])
-    .index('by_boardId', ['boardId']),
+    .index('by_boardId', ['boardId'])
+    .index('by_pageId', ['pageId']),
 
   whiteboardCursors: defineTable({
     boardKey: v.string(), // 'team' or boardId string

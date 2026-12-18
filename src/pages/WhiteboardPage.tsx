@@ -37,6 +37,72 @@ import type { IssueCategory, IssuePriority } from '@/types/database';
 type Tool = 'select' | 'pen' | 'rect' | 'circle' | 'arrow' | 'text' | 'pin' | 'eraser';
 type PinColor = 'amber' | 'red' | 'blue' | 'emerald';
 type SelectedBoardTarget = null | 'default-team' | string;
+type PaperType = 'dot' | 'lined' | 'unruled' | 'grid' | 'chequered' | 'observation';
+
+interface WhiteboardPageInfo {
+  id: string | null;
+  pageNumber: number;
+  title: string;
+  paperType: PaperType;
+}
+
+const PAPER_TYPES: { id: PaperType; label: string; subtitle: string }[] = [
+  { id: 'lined', label: 'Ruled (Margin)', subtitle: 'Horizontal lines + left margin' },
+  { id: 'dot', label: 'Dot Grid', subtitle: 'Mixed notes and sketches' },
+  { id: 'grid', label: 'Square / Grid', subtitle: 'Diagrams and wireframes' },
+  { id: 'unruled', label: 'Unruled / Blank', subtitle: 'Freeform clean sheet' },
+  { id: 'chequered', label: 'Chequered', subtitle: 'Subtle checkered pattern' },
+  { id: 'observation', label: 'Observation', subtitle: 'Blank left + ruled right' },
+];
+
+function getPaperBackgroundStyle(paperType: PaperType, zoom: number): React.CSSProperties {
+  const step = Math.round(28 * zoom);
+  switch (paperType) {
+    case 'lined': {
+      const lineStep = Math.round(36 * zoom);
+      const marginX = Math.round(120 * zoom);
+      return {
+        backgroundColor: '#ffffff',
+        backgroundImage: `linear-gradient(to right, transparent ${marginX - 1}px, #fda4af ${marginX - 1}px, #fda4af ${marginX + 1}px, transparent ${marginX + 1}px), repeating-linear-gradient(to bottom, transparent 0px, transparent ${lineStep - 1}px, #cbd5e1 ${lineStep - 1}px, #cbd5e1 ${lineStep}px)`,
+      };
+    }
+    case 'grid':
+      return {
+        backgroundColor: '#ffffff',
+        backgroundImage: `linear-gradient(to right, #e2e8f0 1px, transparent 1px), linear-gradient(to bottom, #e2e8f0 1px, transparent 1px)`,
+        backgroundSize: `${step}px ${step}px`,
+      };
+    case 'chequered':
+      return {
+        backgroundColor: '#ffffff',
+        backgroundImage: `linear-gradient(45deg, #f1f5f9 25%, transparent 25%), linear-gradient(-45deg, #f1f5f9 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #f1f5f9 75%), linear-gradient(-45deg, transparent 75%, #f1f5f9 75%)`,
+        backgroundSize: `${step * 2}px ${step * 2}px`,
+        backgroundPosition: `0 0, 0 ${step}px, ${step}px -${step}px, -${step}px 0`,
+      };
+    case 'observation': {
+      const lineStep = Math.round(36 * zoom);
+      const midX = Math.round((CANVAS_WIDTH / 2) * zoom);
+      const rightMarginX = midX + Math.round(80 * zoom);
+      return {
+        backgroundColor: '#ffffff',
+        backgroundImage: `linear-gradient(to right, #ffffff 0px, #ffffff ${midX - 2}px, #94a3b8 ${midX - 2}px, #94a3b8 ${midX}px, transparent ${midX}px), linear-gradient(to right, transparent ${rightMarginX - 1}px, #fda4af ${rightMarginX - 1}px, #fda4af ${rightMarginX + 1}px, transparent ${rightMarginX + 1}px), repeating-linear-gradient(to bottom, transparent 0px, transparent ${lineStep - 1}px, #cbd5e1 ${lineStep - 1}px, #cbd5e1 ${lineStep}px)`,
+      };
+    }
+    case 'unruled':
+      return {
+        backgroundColor: '#ffffff',
+      };
+    case 'dot':
+    default: {
+      const dotStep = Math.round(20 * zoom);
+      return {
+        backgroundColor: '#ffffff',
+        backgroundImage: `radial-gradient(#cbd5e1 1px, transparent 1px)`,
+        backgroundSize: `${dotStep}px ${dotStep}px`,
+      };
+    }
+  }
+}
 
 interface Point {
   x: number;
@@ -116,6 +182,10 @@ export function WhiteboardPage() {
   const [uploadingImage, setUploadingImage] = useState(false);
 
   const [selectedTarget, setSelectedTarget] = useState<SelectedBoardTarget>(null);
+  const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
+  const [addPageModalOpen, setAddPageModalOpen] = useState(false);
+  const [newPagePaperType, setNewPagePaperType] = useState<PaperType>('lined');
+  const [newPageTitle, setNewPageTitle] = useState('');
   const [newBoardModalOpen, setNewBoardModalOpen] = useState(false);
   const [newBoardTitle, setNewBoardTitle] = useState('');
   const [newBoardKind, setNewBoardKind] = useState<'team' | 'personal'>('team');
@@ -138,10 +208,16 @@ export function WhiteboardPage() {
   const data = useQuery(
     anyApi.whiteboard.getWhiteboard,
     sessionToken && selectedTarget !== null && (isDefaultTeam || queryBoardId)
-      ? { sessionToken, ...(queryBoardId ? { boardId: queryBoardId } : {}) }
+      ? {
+          sessionToken,
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
+          ...(selectedPageId ? { pageId: selectedPageId } : {}),
+        }
       : 'skip'
   ) as
     | {
+        pages?: WhiteboardPageInfo[];
+        activePaperType?: PaperType;
         elements: WhiteboardElement[];
         pins: WhiteboardPin[];
         cursors?: WhiteboardCursor[];
@@ -151,6 +227,9 @@ export function WhiteboardPage() {
   const mCreateBoard = useMutation(anyApi.whiteboard.createPersonalBoard);
   const mToggleBoardEdit = useMutation(anyApi.whiteboard.toggleBoardEditAccess);
   const mDeleteBoard = useMutation(anyApi.whiteboard.deletePersonalBoard);
+  const mAddPage = useMutation(anyApi.whiteboard.addPage);
+  const mUpdatePagePaperType = useMutation(anyApi.whiteboard.updatePagePaperType);
+  const mDeletePage = useMutation(anyApi.whiteboard.deletePage);
   const mAddElement = useMutation(anyApi.whiteboard.addElement);
   const mUpdateElement = useMutation(anyApi.whiteboard.updateElement);
   const mDeleteElement = useMutation(anyApi.whiteboard.deleteElement);
@@ -202,6 +281,12 @@ export function WhiteboardPage() {
 
   const [confirmClear, setConfirmClear] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const pages = data?.pages ?? [{ id: null, pageNumber: 1, title: 'Page 1', paperType: 'dot' as PaperType }];
+  const activePaperType: PaperType = data?.activePaperType ?? 'dot';
+  const currentPageObj =
+    (selectedPageId ? pages.find((p) => p.id === selectedPageId) : pages[0]) ?? pages[0];
+  const activePageIdForMutations = currentPageObj?.id ?? undefined;
 
   const elements = data?.elements ?? [];
   const pins = data?.pins ?? [];
@@ -472,6 +557,7 @@ export function WhiteboardPage() {
         const savedId = (await mAddElement({
           sessionToken,
           ...(queryBoardId ? { boardId: queryBoardId } : {}),
+          ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
           type: 'text',
           x,
           y,
@@ -798,6 +884,7 @@ export function WhiteboardPage() {
       const id = (await mAddElement({
         sessionToken,
         ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
         type: 'image',
         x: 120 + offset,
         y: 100 + offset,
@@ -914,6 +1001,7 @@ export function WhiteboardPage() {
       const savedId = (await mAddElement({
         sessionToken,
         ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
         type: pendingEl.type,
         ...(pendingEl.points.length > 0 ? { points: pendingEl.points } : {}),
         x: pendingEl.x,
@@ -942,6 +1030,7 @@ export function WhiteboardPage() {
       await mAddPin({
         sessionToken,
         ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
         x: pendingPinPos.x,
         y: pendingPinPos.y,
         title: pinTitle,
@@ -1142,6 +1231,7 @@ export function WhiteboardPage() {
                 type="button"
                 onClick={() => {
                   setSelectedTarget(null);
+                  setSelectedPageId(null);
                   setExpandedView(false);
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
@@ -1153,7 +1243,10 @@ export function WhiteboardPage() {
               <select
                 aria-label="Switch active whiteboard"
                 value={selectedTarget}
-                onChange={(e) => setSelectedTarget(e.target.value)}
+                onChange={(e) => {
+                  setSelectedTarget(e.target.value);
+                  setSelectedPageId(null);
+                }}
                 className="px-3 py-1.5 text-sm font-semibold bg-white border border-slate-200 rounded-lg text-slate-900"
               >
                 <option value="default-team">Main Team Whiteboard (Public)</option>
@@ -1316,6 +1409,40 @@ export function WhiteboardPage() {
                 </select>
               )}
 
+              {/* Paper Style Selector (change current page paper anytime while drawing) */}
+              <select
+                aria-label="Paper style"
+                disabled={!canDrawOnActiveBoard}
+                value={activePaperType}
+                onChange={async (e) => {
+                  if (!sessionToken) return;
+                  const nextPaper = e.target.value as PaperType;
+                  try {
+                    const returnedId = (await mUpdatePagePaperType({
+                      sessionToken,
+                      ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                      ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
+                      paperType: nextPaper,
+                    })) as string;
+                    if (!selectedPageId && returnedId) {
+                      setSelectedPageId(returnedId);
+                    }
+                  } catch (err) {
+                    setErrorMsg(
+                      err instanceof Error ? err.message : 'Unable to change paper type'
+                    );
+                  }
+                }}
+                className="px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-md font-medium text-slate-700 disabled:opacity-50"
+                title="Change paper style for current page"
+              >
+                {PAPER_TYPES.map((pt) => (
+                  <option key={pt.id} value={pt.id}>
+                    Paper: {pt.label}
+                  </option>
+                ))}
+              </select>
+
               {/* Zoom In / Out / Reset & Expand */}
               <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
                 <button
@@ -1446,6 +1573,81 @@ export function WhiteboardPage() {
             </div>
           </div>
 
+          {/* Notebook Pages Bar */}
+          <div className="flex items-center justify-between gap-2 bg-white rounded-xl border border-slate-200 px-3 py-2 shadow-sm overflow-x-auto">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                Pages:
+              </span>
+              {pages.map((pg, idx) => {
+                const isActive = currentPageObj
+                  ? pg.id === currentPageObj.id
+                  : idx === 0;
+                return (
+                  <div
+                    key={pg.id ?? `page-${pg.pageNumber}`}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors',
+                      isActive
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPageId(pg.id);
+                        setSelectedElementId(null);
+                        setInlineText(null);
+                      }}
+                    >
+                      {pg.title}
+                    </button>
+                    {pages.length > 1 && pg.id && canDrawOnActiveBoard && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!sessionToken || !pg.id) return;
+                          await mDeletePage({ sessionToken, pageId: pg.id });
+                          if (selectedPageId === pg.id) {
+                            const fallback = pages.find((p) => p.id !== pg.id);
+                            setSelectedPageId(fallback?.id ?? null);
+                          }
+                        }}
+                        className={cn(
+                          'hover:text-red-400',
+                          isActive ? 'text-slate-300' : 'text-slate-400'
+                        )}
+                        title={`Delete ${pg.title}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              {canDrawOnActiveBoard && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewPagePaperType(activePaperType);
+                    setNewPageTitle('');
+                    setAddPageModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-dashed border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Page</span>
+                </button>
+              )}
+            </div>
+
+            <span className="text-[11px] text-slate-400 shrink-0">
+              {PAPER_TYPES.find((p) => p.id === activePaperType)?.label}
+            </span>
+          </div>
+
           {/* Whiteboard Canvas + Pin Overlay */}
           <div
             onWheel={(e) => {
@@ -1507,8 +1709,7 @@ export function WhiteboardPage() {
               style={{
                 width: `${Math.round(CANVAS_WIDTH * zoom)}px`,
                 height: `${Math.round(CANVAS_HEIGHT * zoom)}px`,
-                backgroundImage: `radial-gradient(#cbd5e1 1px, transparent 1px)`,
-                backgroundSize: `${Math.round(20 * zoom)}px ${Math.round(20 * zoom)}px`,
+                ...getPaperBackgroundStyle(activePaperType, zoom),
               }}
             >
               <canvas
@@ -1666,6 +1867,102 @@ export function WhiteboardPage() {
               })}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Add Notebook Page (Paper Type Picker) Modal */}
+      {addPageModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!sessionToken) return;
+              try {
+                const newId = (await mAddPage({
+                  sessionToken,
+                  ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                  paperType: newPagePaperType,
+                  ...(newPageTitle.trim() ? { title: newPageTitle.trim() } : {}),
+                })) as string;
+                setSelectedPageId(newId);
+                setAddPageModalOpen(false);
+                setNewPageTitle('');
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : 'Failed to add page');
+              }
+            }}
+            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">Add Notebook Page</h3>
+                <p className="text-xs text-slate-500">
+                  Choose a paper style for the new page (you can also change it later while drawing).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddPageModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Page Title (optional)
+              </label>
+              <input
+                type="text"
+                value={newPageTitle}
+                onChange={(e) => setNewPageTitle(e.target.value)}
+                placeholder={`Page ${pages.length + 1}`}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {PAPER_TYPES.map((pt) => (
+                <button
+                  key={pt.id}
+                  type="button"
+                  onClick={() => setNewPagePaperType(pt.id)}
+                  className={cn(
+                    'text-left rounded-xl border p-2.5 transition-all space-y-2',
+                    newPagePaperType === pt.id
+                      ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
+                      : 'border-slate-200 hover:border-slate-300 bg-white'
+                  )}
+                >
+                  <div
+                    className="h-16 w-full rounded-md border border-slate-200"
+                    style={getPaperBackgroundStyle(pt.id, 0.35)}
+                  />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">{pt.label}</div>
+                    <div className="text-[10px] text-slate-500 line-clamp-1">{pt.subtitle}</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setAddPageModalOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 rounded-lg hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg"
+              >
+                Create Page
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
