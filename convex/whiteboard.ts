@@ -632,8 +632,9 @@ export const clearBoard = mutation({
   args: {
     sessionToken: v.string(),
     boardId: v.optional(v.id('whiteboardBoards')),
+    pageId: v.optional(v.id('whiteboardPages')),
   },
-  handler: async (ctx, { sessionToken, boardId }) => {
+  handler: async (ctx, { sessionToken, boardId, pageId }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
 
     if (boardId) {
@@ -647,7 +648,12 @@ export const clearBoard = mutation({
         .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
         .collect();
       for (const el of elements) {
-        await ctx.db.delete(el._id);
+        if (!pageId || el.pageId === pageId || el.pageId === undefined) {
+          if (el.storageId) {
+            await ctx.storage.delete(el.storageId);
+          }
+          await ctx.db.delete(el._id);
+        }
       }
       return;
     }
@@ -657,7 +663,10 @@ export const clearBoard = mutation({
     }
     const elements = await ctx.db.query('whiteboardElements').collect();
     for (const el of elements) {
-      if (el.boardId === undefined) {
+      if (el.boardId === undefined && (!pageId || el.pageId === pageId || el.pageId === undefined)) {
+        if (el.storageId) {
+          await ctx.storage.delete(el.storageId);
+        }
         await ctx.db.delete(el._id);
       }
     }
