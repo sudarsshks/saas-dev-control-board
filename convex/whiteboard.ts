@@ -402,6 +402,81 @@ export const getWhiteboard = query({
   },
 });
 
+export const getAllBoardPagesData = query({
+  args: {
+    sessionToken: v.string(),
+    boardId: v.optional(v.id('whiteboardBoards')),
+  },
+  handler: async (ctx, { sessionToken, boardId }) => {
+    await requireSessionProfile(ctx, sessionToken);
+
+    const boardKey = boardId ? String(boardId) : 'team';
+    const rawPages = await ctx.db
+      .query('whiteboardPages')
+      .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
+      .collect();
+    const sortedPages = rawPages.sort((a, b) => a.pageNumber - b.pageNumber);
+
+    const boardElements = boardId
+      ? await ctx.db
+          .query('whiteboardElements')
+          .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
+          .collect()
+      : (
+          await ctx.db
+            .query('whiteboardElements')
+            .withIndex('by_createdAt')
+            .order('asc')
+            .collect()
+        ).filter((el) => el.boardId === undefined);
+
+    const pagesList =
+      sortedPages.length > 0
+        ? sortedPages.map((pg) => ({
+            id: pg._id as string | null,
+            pageNumber: pg.pageNumber,
+            title: pg.title,
+            paperType: pg.paperType,
+          }))
+        : [{ id: null as string | null, pageNumber: 1, title: 'Page 1', paperType: 'dot' as const }];
+
+    const resultPages = await Promise.all(
+      pagesList.map(async (pg, idx) => {
+        const els = boardElements
+          .filter((el) => {
+            if (pg.id === null) return el.pageId === undefined;
+            if (idx === 0) return el.pageId === pg.id || el.pageId === undefined;
+            return el.pageId === pg.id;
+          })
+          .sort((a, b) => a.createdAt - b.createdAt);
+
+        const resolved = await Promise.all(
+          els.map(async (el) => ({
+            id: el._id,
+            type: el.type,
+            points: el.points ?? [],
+            x: el.x,
+            y: el.y,
+            width: el.width,
+            height: el.height,
+            color: el.color,
+            strokeWidth: el.strokeWidth,
+            text: el.text ?? '',
+            imageUrl: el.storageId ? await ctx.storage.getUrl(el.storageId) : null,
+          }))
+        );
+
+        return {
+          ...pg,
+          elements: resolved,
+        };
+      })
+    );
+
+    return resultPages;
+  },
+});
+
 export const updateCursor = mutation({
   args: {
     sessionToken: v.string(),

@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useMutation, useQuery } from 'convex/react';
+import { useConvex, useMutation, useQuery } from 'convex/react';
 import { anyApi } from 'convex/server';
+import { jsPDF } from 'jspdf';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   ArrowUpRight,
   Circle,
   Download,
   Eraser,
+  FileDown,
   Highlighter,
   ImagePlus,
   LayoutGrid,
@@ -183,6 +187,7 @@ const MAX_ZOOM = 2.5;
 export function WhiteboardPage() {
   const { sessionToken, profile } = useAuth();
   const { createIssue } = useBoard();
+  const convex = useConvex();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
   const inlineOpenedAtRef = useRef<number>(0);
@@ -199,6 +204,11 @@ export function WhiteboardPage() {
   const [addPageModalOpen, setAddPageModalOpen] = useState(false);
   const [newPagePaperType, setNewPagePaperType] = useState<PaperType>('lined');
   const [newPageTitle, setNewPageTitle] = useState('');
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [pdfArrangedPages, setPdfArrangedPages] = useState<
+    { id: string | null; title: string; paperType: PaperType; included: boolean }[]
+  >([]);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [newBoardModalOpen, setNewBoardModalOpen] = useState(false);
   const [newBoardTitle, setNewBoardTitle] = useState('');
   const [newBoardKind, setNewBoardKind] = useState<'team' | 'personal'>('team');
@@ -961,6 +971,193 @@ export function WhiteboardPage() {
     link.click();
   };
 
+  const drawPaperToCanvas = (ctx: CanvasRenderingContext2D, paper: PaperType) => {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    if (paper === 'lined') {
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1;
+      for (let y = 36; y < CANVAS_HEIGHT; y += 36) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(CANVAS_WIDTH, y);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#fda4af';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(120, 0);
+      ctx.lineTo(120, CANVAS_HEIGHT);
+      ctx.stroke();
+    } else if (paper === 'dot') {
+      ctx.fillStyle = '#cbd5e1';
+      for (let x = 20; x < CANVAS_WIDTH; x += 20) {
+        for (let y = 20; y < CANVAS_HEIGHT; y += 20) {
+          ctx.fillRect(x, y, 2, 2);
+        }
+      }
+    } else if (paper === 'grid') {
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 1;
+      for (let x = 28; x < CANVAS_WIDTH; x += 28) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, CANVAS_HEIGHT);
+        ctx.stroke();
+      }
+      for (let y = 28; y < CANVAS_HEIGHT; y += 28) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(CANVAS_WIDTH, y);
+        ctx.stroke();
+      }
+    } else if (paper === 'chequered') {
+      ctx.fillStyle = '#f1f5f9';
+      const s = 28;
+      for (let x = 0; x < CANVAS_WIDTH; x += s) {
+        for (let y = 0; y < CANVAS_HEIGHT; y += s) {
+          if (((x / s + y / s) | 0) % 2 === 0) {
+            ctx.fillRect(x, y, s, s);
+          }
+        }
+      }
+    } else if (paper === 'observation') {
+      const midX = CANVAS_WIDTH / 2;
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1;
+      for (let y = 36; y < CANVAS_HEIGHT; y += 36) {
+        ctx.beginPath();
+        ctx.moveTo(midX, y);
+        ctx.lineTo(CANVAS_WIDTH, y);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(midX, 0);
+      ctx.lineTo(midX, CANVAS_HEIGHT);
+      ctx.stroke();
+      ctx.strokeStyle = '#fda4af';
+      ctx.beginPath();
+      ctx.moveTo(midX + 80, 0);
+      ctx.lineTo(midX + 80, CANVAS_HEIGHT);
+      ctx.stroke();
+    }
+  };
+
+  const handleOpenPdfModal = () => {
+    setPdfArrangedPages(
+      pages.map((pg) => ({
+        id: pg.id,
+        title: pg.title,
+        paperType: pg.paperType,
+        included: true,
+      }))
+    );
+    setPdfModalOpen(true);
+  };
+
+  const handleExportPdf = async () => {
+    if (!sessionToken) return;
+    const selected = pdfArrangedPages.filter((p) => p.included);
+    if (selected.length === 0) {
+      setErrorMsg('Select at least one page to export.');
+      return;
+    }
+
+    setExportingPdf(true);
+    setErrorMsg(null);
+    try {
+      const allPagesData = (await convex.query(anyApi.whiteboard.getAllBoardPagesData, {
+        sessionToken,
+        ...(queryBoardId ? { boardId: queryBoardId } : {}),
+      })) as {
+        id: string | null;
+        title: string;
+        paperType: PaperType;
+        elements: WhiteboardElement[];
+      }[];
+
+      // Preload all images across selected pages
+      const imageUrls = new Set<string>();
+      for (const p of allPagesData) {
+        for (const el of p.elements) {
+          if (el.type === 'image' && el.imageUrl) {
+            imageUrls.add(el.imageUrl);
+          }
+        }
+      }
+      await Promise.all(
+        Array.from(imageUrls).map(
+          (url) =>
+            new Promise<void>((resolve) => {
+              if (imageCacheRef.current.get(url)?.complete) {
+                resolve();
+                return;
+              }
+              const img = new Image();
+              img.crossOrigin = 'anonymous';
+              img.onload = () => {
+                imageCacheRef.current.set(url, img);
+                resolve();
+              };
+              img.onerror = () => resolve();
+              img.src = url;
+            })
+        )
+      );
+
+      const pdf = new jsPDF({
+        orientation: 'landscape',
+        unit: 'px',
+        format: [CANVAS_WIDTH, CANVAS_HEIGHT],
+      });
+
+      selected.forEach((arranged, index) => {
+        const pageData = allPagesData.find((p) => p.id === arranged.id) ?? allPagesData[0];
+        if (!pageData) return;
+
+        const layerCanvas = document.createElement('canvas');
+        layerCanvas.width = CANVAS_WIDTH;
+        layerCanvas.height = CANVAS_HEIGHT;
+        const layerCtx = layerCanvas.getContext('2d')!;
+        for (const el of pageData.elements) {
+          drawElement(layerCtx, el);
+        }
+
+        const pageCanvas = document.createElement('canvas');
+        pageCanvas.width = CANVAS_WIDTH;
+        pageCanvas.height = CANVAS_HEIGHT;
+        const pageCtx = pageCanvas.getContext('2d')!;
+        drawPaperToCanvas(pageCtx, pageData.paperType);
+        pageCtx.drawImage(layerCanvas, 0, 0);
+
+        if (index > 0) {
+          pdf.addPage([CANVAS_WIDTH, CANVAS_HEIGHT], 'landscape');
+        }
+        pdf.addImage(
+          pageCanvas.toDataURL('image/jpeg', 0.92),
+          'JPEG',
+          0,
+          0,
+          CANVAS_WIDTH,
+          CANVAS_HEIGHT
+        );
+      });
+
+      const fileName = `whitespace-${activeBoard?.title ?? 'team-notebook'}.pdf`
+        .replace(/\s+/g, '-')
+        .toLowerCase();
+      pdf.save(fileName);
+      setPdfModalOpen(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to export PDF');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const uploadImageFile = useCallback(
     async (file: File, targetPos?: Point) => {
       if (!sessionToken) return;
@@ -1108,8 +1305,33 @@ export function WhiteboardPage() {
       (currentTool === 'pen' || currentTool === 'highlighter' || currentTool === 'eraser') &&
       currentPoints.length > 0
     ) {
-      const pointsToSave =
+      let pointsToSave =
         currentPoints.length === 1 ? [currentPoints[0], currentPoints[0]] : currentPoints;
+      let strokeToSave =
+        currentTool === 'eraser'
+          ? eraserSize
+          : currentTool === 'highlighter'
+          ? strokeWidth * 6
+          : strokeWidth;
+
+      // Auto-highlight entire textbox when clicking on text with Highlighter
+      if (currentTool === 'highlighter') {
+        const first = currentPoints[0];
+        const last = currentPoints[currentPoints.length - 1];
+        const dragDist = Math.hypot(last.x - first.x, last.y - first.y);
+        if (dragDist < 12) {
+          const hit = findSelectableAt(first);
+          if (hit && hit.type === 'text') {
+            const b = getElementBounds(hit);
+            pointsToSave = [
+              { x: b.x - 4, y: b.y + b.h * 0.52 },
+              { x: b.x + b.w + 4, y: b.y + b.h * 0.52 },
+            ];
+            strokeToSave = Math.max(16, Math.round(b.h * 0.9));
+          }
+        }
+      }
+
       pendingEl = {
         id: tempId,
         type: currentTool,
@@ -1119,12 +1341,7 @@ export function WhiteboardPage() {
         width: 0,
         height: 0,
         color,
-        strokeWidth:
-          currentTool === 'eraser'
-            ? eraserSize
-            : currentTool === 'highlighter'
-            ? strokeWidth * 6
-            : strokeWidth,
+        strokeWidth: strokeToSave,
         text: '',
         createdBy: profile?.id ?? '',
         createdByName: profile?.username ?? '',
@@ -1507,7 +1724,12 @@ export function WhiteboardPage() {
                     key={t.id}
                     type="button"
                     disabled={disabled}
-                    onClick={() => setTool(t.id)}
+                    onClick={() => {
+                      setTool(t.id);
+                      if (t.id === 'highlighter' && color === '#0f172a') {
+                        setColor('#facc15');
+                      }
+                    }}
                     className={cn(
                       'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40',
                       active
@@ -1652,10 +1874,20 @@ export function WhiteboardPage() {
                 type="button"
                 onClick={handleExportPng}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
-                title="Export whiteboard as PNG"
+                title="Export current page as PNG"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Export PNG</span>
+                <span className="hidden md:inline">PNG</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenPdfModal}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
+                title="Arrange pages and export as PDF"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Export PDF</span>
               </button>
 
               <label
@@ -2029,6 +2261,112 @@ export function WhiteboardPage() {
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Export PDF & Arrange Pages Modal */}
+      {pdfModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Export PDF &amp; Arrange Pages
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Reorder or select which notebook pages to include in your PDF.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPdfModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {pdfArrangedPages.map((pg, idx) => (
+                <div
+                  key={pg.id ?? `pdf-pg-${idx}`}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+                >
+                  <label className="flex items-center gap-2.5 text-sm font-medium text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pg.included}
+                      onChange={() =>
+                        setPdfArrangedPages((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, included: !item.included } : item
+                          )
+                        )
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    <span>{pg.title}</span>
+                    <span className="text-[11px] font-normal text-slate-400">
+                      ({PAPER_TYPES.find((pt) => pt.id === pg.paperType)?.label})
+                    </span>
+                  </label>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() =>
+                        setPdfArrangedPages((prev) => {
+                          const next = [...prev];
+                          [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                          return next;
+                        })
+                      }
+                      className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                      title="Move up"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === pdfArrangedPages.length - 1}
+                      onClick={() =>
+                        setPdfArrangedPages((prev) => {
+                          const next = [...prev];
+                          [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                          return next;
+                        })
+                      }
+                      className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                      title="Move down"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={() => setPdfModalOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 rounded-lg hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={handleExportPdf}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-lg"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                <span>{exportingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
+              </button>
             </div>
           </div>
         </div>
