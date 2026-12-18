@@ -108,6 +108,8 @@ export function WhiteboardPage() {
   const { sessionToken, profile } = useAuth();
   const { createIssue } = useBoard();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const inlineInputRef = useRef<HTMLInputElement | null>(null);
+  const inlineOpenedAtRef = useRef<number>(0);
   const lastCursorSentRef = useRef<number>(0);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const [imageTick, setImageTick] = useState(0);
@@ -431,6 +433,15 @@ export function WhiteboardPage() {
     };
   };
 
+  useEffect(() => {
+    if (inlineText) {
+      const id = requestAnimationFrame(() => {
+        inlineInputRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(id);
+    }
+  }, [inlineText !== null]);
+
   const commitInlineText = async () => {
     if (!inlineText || !sessionToken) {
       setInlineText(null);
@@ -556,6 +567,8 @@ export function WhiteboardPage() {
     }
 
     if (tool === 'text') {
+      e.preventDefault();
+      inlineOpenedAtRef.current = Date.now();
       setInlineText({ x: pt.x, y: pt.y + 18, value: '', fontSize: 18 });
       return;
     }
@@ -582,6 +595,7 @@ export function WhiteboardPage() {
     };
     const hit = findSelectableAt(pt);
     if (hit && hit.type === 'text') {
+      inlineOpenedAtRef.current = Date.now();
       setInlineText({
         x: hit.x,
         y: hit.y,
@@ -1529,31 +1543,54 @@ export function WhiteboardPage() {
 
               {/* Inline Textbox Overlay */}
               {inlineText && (
-                <input
-                  type="text"
-                  autoFocus
-                  value={inlineText.value}
-                  onChange={(e) =>
-                    setInlineText((prev) => (prev ? { ...prev, value: e.target.value } : null))
-                  }
-                  onBlur={() => commitInlineText()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitInlineText();
-                    } else if (e.key === 'Escape') {
-                      setInlineText(null);
-                    }
-                  }}
-                  placeholder="Type text..."
+                <div
                   style={{
                     left: `${(inlineText.x / CANVAS_WIDTH) * 100}%`,
                     top: `${((inlineText.y - inlineText.fontSize) / CANVAS_HEIGHT) * 100}%`,
-                    fontSize: `${Math.round(inlineText.fontSize * zoom)}px`,
-                    color,
                   }}
-                  className="absolute z-30 min-w-[160px] px-1.5 py-0.5 bg-white/95 border-2 border-blue-500 rounded shadow-sm font-semibold focus:outline-none"
-                />
+                  className="absolute z-30 flex items-center gap-1"
+                >
+                  <input
+                    ref={inlineInputRef}
+                    type="text"
+                    autoFocus
+                    value={inlineText.value}
+                    onChange={(e) =>
+                      setInlineText((prev) => (prev ? { ...prev, value: e.target.value } : null))
+                    }
+                    onBlur={() => {
+                      if (Date.now() - inlineOpenedAtRef.current < 250) {
+                        inlineInputRef.current?.focus();
+                        return;
+                      }
+                      commitInlineText();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitInlineText();
+                      } else if (e.key === 'Escape') {
+                        setInlineText(null);
+                      }
+                    }}
+                    placeholder="Type text & press Enter..."
+                    style={{
+                      fontSize: `${Math.round(inlineText.fontSize * zoom)}px`,
+                      color,
+                    }}
+                    className="min-w-[180px] px-2 py-0.5 bg-white/95 border-2 border-blue-500 rounded shadow-md font-semibold focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      commitInlineText();
+                    }}
+                    className="px-2 py-1 rounded bg-slate-900 text-white text-xs font-medium shadow"
+                  >
+                    Add
+                  </button>
+                </div>
               )}
 
               {pins.map((pin) => {
