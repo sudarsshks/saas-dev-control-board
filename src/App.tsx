@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { ConvexProvider } from 'convex/react';
 import { convexClient } from '@/lib/convex';
@@ -10,27 +10,65 @@ import { Header } from '@/components/layout/Header';
 import { CreateIssueModal } from '@/components/issues/CreateIssueModal';
 import { IssueDetailDrawer } from '@/components/issues/IssueDetailDrawer';
 import { DevelopmentBoardPage } from '@/pages/DevelopmentBoardPage';
+import { OverviewPage } from '@/pages/OverviewPage';
+import { AllIssuesPage } from '@/pages/AllIssuesPage';
+import { ActivityHistoryPage } from '@/pages/ActivityHistoryPage';
+import { TeamMembersPage } from '@/pages/TeamMembersPage';
+import { SettingsPage } from '@/pages/SettingsPage';
+import { WhiteboardPage } from '@/pages/WhiteboardPage';
 import type { Issue, IssueStatus } from '@/types/database';
 
-// Code-split secondary pages for faster initial load
-const OverviewPage = lazy(() =>
-  import('@/pages/OverviewPage').then((m) => ({ default: m.OverviewPage }))
-);
-const AllIssuesPage = lazy(() =>
-  import('@/pages/AllIssuesPage').then((m) => ({ default: m.AllIssuesPage }))
-);
-const ActivityHistoryPage = lazy(() =>
-  import('@/pages/ActivityHistoryPage').then((m) => ({ default: m.ActivityHistoryPage }))
-);
-const TeamMembersPage = lazy(() =>
-  import('@/pages/TeamMembersPage').then((m) => ({ default: m.TeamMembersPage }))
-);
-const SettingsPage = lazy(() =>
-  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
-);
-const WhiteboardPage = lazy(() =>
-  import('@/pages/WhiteboardPage').then((m) => ({ default: m.WhiteboardPage }))
-);
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'Unexpected error' };
+  }
+
+  componentDidCatch(error: Error) {
+    // Auto-reload once if a stale chunk error happens after a new deployment
+    if (
+      error.message.includes('dynamically imported module') ||
+      error.message.includes('ChunkLoadError')
+    ) {
+      const reloaded = sessionStorage.getItem('ws_chunk_reloaded');
+      if (!reloaded) {
+        sessionStorage.setItem('ws_chunk_reloaded', '1');
+        window.location.reload();
+      }
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-6 text-center space-y-3">
+            <h1 className="text-lg font-semibold text-slate-900">Something went wrong</h1>
+            <p className="text-xs text-slate-500">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => {
+                sessionStorage.removeItem('ws_chunk_reloaded');
+                window.location.reload();
+              }}
+              className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-medium"
+            >
+              Reload WhiteSpace
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function WorkspaceShell() {
   const { setFilters, resetFilters } = useBoard();
@@ -111,40 +149,34 @@ function WorkspaceShell() {
 
         <main className="flex-1 p-4 lg:p-6 overflow-y-auto">
           <div className="max-w-[1440px] mx-auto">
-            <Suspense
-              fallback={
-                <div className="py-12 text-center text-sm text-slate-400">Loading view...</div>
-              }
-            >
-              <Routes>
-                <Route path="/" element={<Navigate to="/board" replace />} />
-                <Route
-                  path="/overview"
-                  element={<OverviewPage onSelectIssue={handleSelectIssue} />}
-                />
-                <Route
-                  path="/board"
-                  element={
-                    <DevelopmentBoardPage
-                      onSelectIssue={handleSelectIssue}
-                      onQuickAdd={handleOpenCreate}
-                    />
-                  }
-                />
-                <Route
-                  path="/issues"
-                  element={<AllIssuesPage onSelectIssue={handleSelectIssue} />}
-                />
-                <Route
-                  path="/activity"
-                  element={<ActivityHistoryPage onSelectIssue={handleSelectIssue} />}
-                />
-                <Route path="/team" element={<TeamMembersPage />} />
-                <Route path="/whiteboard" element={<WhiteboardPage />} />
-                <Route path="/settings" element={<SettingsPage />} />
-                <Route path="*" element={<Navigate to="/board" replace />} />
-              </Routes>
-            </Suspense>
+            <Routes>
+              <Route path="/" element={<Navigate to="/board" replace />} />
+              <Route
+                path="/overview"
+                element={<OverviewPage onSelectIssue={handleSelectIssue} />}
+              />
+              <Route
+                path="/board"
+                element={
+                  <DevelopmentBoardPage
+                    onSelectIssue={handleSelectIssue}
+                    onQuickAdd={handleOpenCreate}
+                  />
+                }
+              />
+              <Route
+                path="/issues"
+                element={<AllIssuesPage onSelectIssue={handleSelectIssue} />}
+              />
+              <Route
+                path="/activity"
+                element={<ActivityHistoryPage onSelectIssue={handleSelectIssue} />}
+              />
+              <Route path="/team" element={<TeamMembersPage />} />
+              <Route path="/whiteboard" element={<WhiteboardPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="*" element={<Navigate to="/board" replace />} />
+            </Routes>
           </div>
         </main>
       </div>
@@ -210,11 +242,13 @@ function AuthGate() {
 
 export function App() {
   const tree = (
-    <HashRouter>
-      <AuthProvider>
-        <AuthGate />
-      </AuthProvider>
-    </HashRouter>
+    <AppErrorBoundary>
+      <HashRouter>
+        <AuthProvider>
+          <AuthGate />
+        </AuthProvider>
+      </HashRouter>
+    </AppErrorBoundary>
   );
 
   return convexClient ? (
