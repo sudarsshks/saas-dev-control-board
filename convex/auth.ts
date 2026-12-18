@@ -1,0 +1,302 @@
+import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { v } from 'convex/values';
+import type { Doc } from './_generated/dataModel';
+
+function generateRandomToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function hashPassword(password: string, salt: string): Promise<string> {
+  const data = new TextEncoder().encode(`${salt}:${password}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  const hashHex = Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, '0')
+  ).join('');
+  return `${salt}:${hashHex}`;
+}
+
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const [salt] = stored.split(':');
+  if (!salt) return false;
+  const computed = await hashPassword(password, salt);
+  return computed === stored;
+}
+
+export async function requireSessionProfile(
+  ctx: QueryCtx | MutationCtx,
+  sessionToken: string
+): Promise<Doc<'profiles'>> {
+  const session = await ctx.db
+    .query('sessions')
+    .withIndex('by_token', (q) => q.eq('token', sessionToken))
+    .unique();
+
+  if (!session) {
+    throw new Error('Invalid or expired session. Please sign in again.');
+  }
+
+  const profile = await ctx.db.get(session.userId);
+  if (!profile) {
+    throw new Error('Profile not found.');
+  }
+  if (!profile.isActive) {
+    throw new Error('Your account has been deactivated by an administrator.');
+  }
+  return profile;
+}
+
+function sanitizeProfile(p: Doc<'profiles'>) {
+  return {
+    id: p._id,
+    username: p.username,
+    email: p.email ?? null,
+    role: p.role,
+    is_verified: p.isVerified,
+    is_active: p.isActive,
+    created_at: new Date(p.createdAt).toISOString(),
+    updated_at: new Date(p.updatedAt).toISOString(),
+  };
+}
+
+export const getSessionProfile = query({
+  args: { sessionToken: v.optional(v.string()) },
+  handler: async (ctx, { sessionToken }) => {
+    if (!sessionToken) return null;
+    const session = await ctx.db
+      .query('sessions')
+      .withIndex('by_token', (q) => q.eq('token', sessionToken))
+      .unique();
+    if (!session) return null;
+    const profile = await ctx.db.get(session.userId);
+    if (!profile) return null;
+    return sanitizeProfile(profile);
+  },
+});
+
+export const continueAsGuest = mutation({
+  args: {
+    username: v.string(),
+    existingSessionToken: v.optional(v.string()),
+  },
+  handler: async (ctx, { username, existingSessionToken }) => {
+    const trimmed = username.trim();
+    if (trimmed.length < 2 || trimmed.length > 60) {
+      throw new Error('Display name must be between 2 and 60 characters.');
+    }
+
+    if (existingSessionToken) {
+      const existingSession = await ctx.db
+        .query('sessions')
+        .withIndex('by_token', (q) => q.eq('token', existingSessionToken))
+        .unique();
+      if (existingSession) {
+        await ctx.db.patch(existingSession.userId, {
+          username: trimmed,
+          updatedAt: Date.now(),
+        });
+        const updated = await ctx.db.get(existingSession.userId);
+        if (updated) {
+          return { sessionToken: existingSessionToken, profile: sanitizeProfile(updated) };
+        }
+      }
+    }
+
+    const existingProfiles = await ctx.db.query('profiles').take(1);
+    const isFirstUser = existingProfiles.length === 0;
+    const now = Date.now();
+
+    const userId = await ctx.db.insert('profiles', {
+      username: trimmed,
+      role: isFirstUser ? 'owner' : 'collaborator',
+      isVerified: false,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const token = generateRandomToken();
+    await ctx.db.insert('sessions', {
+      userId,
+      token,
+      createdAt: now,
+    });
+
+    const created = await ctx.db.get(userId);
+    return { sessionToken: token, profile: sanitizeProfile(created!) };
+  },
+});
+
+export const signUpWithEmail = mutation({
+  args: {
+    email: v.string(),
+    password: v.string(),
+    username: v.string(),
+  },
+  handler: async (ctx, { email, password, username }) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const trimmedName = username.trim();
+
+    if (!normalizedEmail.includes('@')) throw new Error('Enter a valid email address.');
+    if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+    if (trimmedName.length < 2 || trimmedName.length > 60) {
+      throw new Error('Display name must be between 2 and 60 characters.');
+    }
+
+    const existing = await ctx.db
+      .query('profiles')
+      .withIndex('by_email', (q) => q.eq('email', normalizedEmail))
+      .unique();
+    if (existing) {
+      throw new Error('An account with this email already exists. Please sign in.');
+    }
+
+    const anyProfiles = await ctx.db.query('profiles').take(1);
+    let assignedRole: 'owner' | 'developer' | 'collaborator' =
+      anyProfiles.length === 0 ? 'owner' : 'collaborator';
+
+    const invite = await ctx.db
+      .query('teamInvitations')
+      .withIndex('by_email', (q) => q.eq('email', normalizedEmail))
+      .first();
+
+    const now = Date.now();
+    if (invite && !invite.acceptedAt) {
+      assignedRole = invite.role;
+      await ctx.db.patch(invite._id, { acceptedAt: now });
+    }
+
+    const salt = generateRandomToken().slice(0, 16);
+    const passwordHash = await hashPassword(password, salt);
+
+    const userId = await ctx.db.insert('profiles', {
+      username: trimmedName,
+      email: normalizedEmail,
+      passwordHash,
+      role: assignedRole,
+      isVerified: true,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const token = generateRandomToken();
+    await ctx.db.insert('sessions', { userId, token, createdAt: now });
+    const created = await ctx.db.get(userId);
+    return { sessionToken: token, profile: sanitizeProfile(created!) };
+  },
+});
+
+export const signInWithEmail = mutation({
+  args: {
+    email: v.string(),
+    password: v.string(),
+  },
+  handler: async (ctx, { email, password }) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const profile = await ctx.db
+      .query('profiles')
+      .withIndex('by_email', (q) => q.eq('email', normalizedEmail))
+      .unique();
+
+    if (!profile || !profile.passwordHash) {
+      throw new Error('Invalid email or password.');
+    }
+
+    const valid = await verifyPassword(password, profile.passwordHash);
+    if (!valid) {
+      throw new Error('Invalid email or password.');
+    }
+
+    const token = generateRandomToken();
+    await ctx.db.insert('sessions', {
+      userId: profile._id,
+      token,
+      createdAt: Date.now(),
+    });
+
+    return { sessionToken: token, profile: sanitizeProfile(profile) };
+  },
+});
+
+export const upgradeToVerifiedAccount = mutation({
+  args: {
+    sessionToken: v.string(),
+    email: v.string(),
+    password: v.string(),
+  },
+  handler: async (ctx, { sessionToken, email, password }) => {
+    const profile = await requireSessionProfile(ctx, sessionToken);
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail.includes('@')) throw new Error('Enter a valid email address.');
+    if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+
+    const existing = await ctx.db
+      .query('profiles')
+      .withIndex('by_email', (q) => q.eq('email', normalizedEmail))
+      .unique();
+    if (existing && existing._id !== profile._id) {
+      throw new Error('This email is already associated with another account.');
+    }
+
+    const salt = generateRandomToken().slice(0, 16);
+    const passwordHash = await hashPassword(password, salt);
+
+    let nextRole = profile.role;
+    const invite = await ctx.db
+      .query('teamInvitations')
+      .withIndex('by_email', (q) => q.eq('email', normalizedEmail))
+      .first();
+    if (invite && !invite.acceptedAt) {
+      nextRole = invite.role;
+      await ctx.db.patch(invite._id, { acceptedAt: Date.now() });
+    }
+
+    await ctx.db.patch(profile._id, {
+      email: normalizedEmail,
+      passwordHash,
+      isVerified: true,
+      role: nextRole,
+      updatedAt: Date.now(),
+    });
+
+    const updated = await ctx.db.get(profile._id);
+    return sanitizeProfile(updated!);
+  },
+});
+
+export const updateDisplayName = mutation({
+  args: {
+    sessionToken: v.string(),
+    username: v.string(),
+  },
+  handler: async (ctx, { sessionToken, username }) => {
+    const profile = await requireSessionProfile(ctx, sessionToken);
+    const trimmed = username.trim();
+    if (trimmed.length < 2 || trimmed.length > 60) {
+      throw new Error('Display name must be between 2 and 60 characters.');
+    }
+
+    await ctx.db.patch(profile._id, {
+      username: trimmed,
+      updatedAt: Date.now(),
+    });
+
+    const updated = await ctx.db.get(profile._id);
+    return sanitizeProfile(updated!);
+  },
+});
+
+export const signOut = mutation({
+  args: { sessionToken: v.string() },
+  handler: async (ctx, { sessionToken }) => {
+    const session = await ctx.db
+      .query('sessions')
+      .withIndex('by_token', (q) => q.eq('token', sessionToken))
+      .unique();
+    if (session) {
+      await ctx.db.delete(session._id);
+    }
+  },
+});

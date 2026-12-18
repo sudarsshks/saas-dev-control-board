@@ -1,0 +1,573 @@
+import { mutation, query } from './_generated/server';
+import { v } from 'convex/values';
+import type { Doc, Id } from './_generated/dataModel';
+import {
+  categoryValidator,
+  priorityValidator,
+  roleValidator,
+  statusValidator,
+} from './schema';
+import { requireSessionProfile } from './auth';
+
+function mapIssue(i: Doc<'issues'>) {
+  return {
+    id: i._id,
+    title: i.title,
+    description: i.description,
+    category: i.category,
+    status: i.status,
+    priority: i.priority,
+    position: i.position,
+    created_by: i.createdBy,
+    assigned_to: i.assignedTo ?? null,
+    created_at: new Date(i.createdAt).toISOString(),
+    updated_at: new Date(i.updatedAt).toISOString(),
+    deleted_at: i.deletedAt ? new Date(i.deletedAt).toISOString() : null,
+  };
+}
+
+function mapProfile(p: Doc<'profiles'>) {
+  return {
+    id: p._id,
+    username: p.username,
+    email: p.email ?? null,
+    role: p.role,
+    is_verified: p.isVerified,
+    is_active: p.isActive,
+    created_at: new Date(p.createdAt).toISOString(),
+    updated_at: new Date(p.updatedAt).toISOString(),
+  };
+}
+
+function mapActivityLog(l: Doc<'activityLogs'>) {
+  return {
+    id: l._id,
+    issue_id: l.issueId ?? null,
+    user_id: l.userId ?? null,
+    username_snapshot: l.usernameSnapshot,
+    issue_title_snapshot: l.issueTitleSnapshot ?? null,
+    action_type: l.actionType,
+    old_value: l.oldValue ?? null,
+    new_value: l.newValue ?? null,
+    created_at: new Date(l.createdAt).toISOString(),
+  };
+}
+
+export const getBoardData = query({
+  args: { sessionToken: v.string() },
+  handler: async (ctx, { sessionToken }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+
+    const allIssues = await ctx.db
+      .query('issues')
+      .withIndex('by_updatedAt')
+      .order('desc')
+      .collect();
+
+    const visibleIssues =
+      caller.role === 'owner'
+        ? allIssues
+        : allIssues.filter((i) => i.deletedAt === undefined);
+
+    const allProfiles = await ctx.db.query('profiles').collect();
+    const sortedProfiles = [...allProfiles].sort((a, b) =>
+      a.username.localeCompare(b.username)
+    );
+
+    const logs = await ctx.db
+      .query('activityLogs')
+      .withIndex('by_createdAt')
+      .order('desc')
+      .take(250);
+
+    const invitations =
+      caller.role === 'owner' ? await ctx.db.query('teamInvitations').collect() : [];
+
+    return {
+      issues: visibleIssues.map(mapIssue),
+      profiles: sortedProfiles.map(mapProfile),
+      activityLogs: logs.map(mapActivityLog),
+      invitations: invitations.map((inv) => ({
+        id: inv._id,
+        email: inv.email,
+        role: inv.role,
+        invited_by: inv.invitedBy,
+        accepted_at: inv.acceptedAt ? new Date(inv.acceptedAt).toISOString() : null,
+        created_at: new Date(inv.createdAt).toISOString(),
+      })),
+    };
+  },
+});
+
+export const createIssue = mutation({
+  args: {
+    sessionToken: v.string(),
+    title: v.string(),
+    description: v.optional(v.string()),
+    category: categoryValidator,
+    status: v.optional(statusValidator),
+    priority: v.optional(priorityValidator),
+    assignedTo: v.optional(v.id('profiles')),
+  },
+  handler: async (ctx, args) => {
+    const caller = await requireSessionProfile(ctx, args.sessionToken);
+    const title = args.title.trim();
+    if (title.length < 2 || title.length > 200) {
+      throw new Error('Issue title must be between 2 and 200 characters.');
+    }
+
+    const now = Date.now();
+    const status = args.status ?? 'not_started';
+    const priority = args.priority ?? 'medium';
+
+    const issueId = await ctx.db.insert('issues', {
+      title,
+      description: args.description?.trim() ?? '',
+      category: args.category,
+      status,
+      priority,
+      position: 0,
+      createdBy: caller._id,
+      assignedTo: args.assignedTo,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await ctx.db.insert('activityLogs', {
+      issueId,
+      userId: caller._id,
+      usernameSnapshot: caller.username,
+      issueTitleSnapshot: title,
+      actionType: 'issue_created',
+      newValue: status,
+      createdAt: now,
+    });
+
+    const created = await ctx.db.get(issueId);
+    return mapIssue(created!);
+  },
+});
+
+export const updateIssue = mutation({
+  args: {
+    sessionToken: v.string(),
+    issueId: v.id('issues'),
+    title: v.optional(v.string()),
+    description: v.optional(v.string()),
+    category: v.optional(categoryValidator),
+    status: v.optional(statusValidator),
+    priority: v.optional(priorityValidator),
+    assignedTo: v.optional(v.union(v.id('profiles'), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const caller = await requireSessionProfile(ctx, args.sessionToken);
+    const existing = await ctx.db.get(args.issueId);
+    if (!existing) throw new Error('Issue not found.');
+
+    const canEdit =
+      caller.role === 'owner' ||
+      caller.role === 'developer' ||
+      existing.createdBy === caller._id;
+
+    if (!canEdit) {
+      throw new Error('You do not have permission to modify this issue.');
+    }
+
+    const now = Date.now();
+    const patch: Partial<Doc<'issues'>> = { updatedAt: now };
+
+    const nextTitle = args.title !== undefined ? args.title.trim() : existing.title;
+    if (args.title !== undefined) {
+      if (nextTitle.length < 2 || nextTitle.length > 200) {
+        throw new Error('Issue title must be between 2 and 200 characters.');
+      }
+      patch.title = nextTitle;
+    }
+
+    if (args.description !== undefined) {
+      patch.description = args.description.trim();
+    }
+    if (args.category !== undefined) {
+      patch.category = args.category;
+    }
+    if (args.status !== undefined) {
+      patch.status = args.status;
+    }
+    if (args.priority !== undefined) {
+      patch.priority = args.priority;
+    }
+    if (args.assignedTo !== undefined) {
+      patch.assignedTo = args.assignedTo === null ? undefined : args.assignedTo;
+    }
+
+    await ctx.db.patch(existing._id, patch);
+
+    // Atomic permanent activity logs
+    if (args.status !== undefined && args.status !== existing.status) {
+      await ctx.db.insert('activityLogs', {
+        issueId: existing._id,
+        userId: caller._id,
+        usernameSnapshot: caller.username,
+        issueTitleSnapshot: nextTitle,
+        actionType: 'status_changed',
+        oldValue: existing.status,
+        newValue: args.status,
+        createdAt: now,
+      });
+    }
+
+    if (args.priority !== undefined && args.priority !== existing.priority) {
+      await ctx.db.insert('activityLogs', {
+        issueId: existing._id,
+        userId: caller._id,
+        usernameSnapshot: caller.username,
+        issueTitleSnapshot: nextTitle,
+        actionType: 'priority_changed',
+        oldValue: existing.priority,
+        newValue: args.priority,
+        createdAt: now,
+      });
+    }
+
+    if (args.category !== undefined && args.category !== existing.category) {
+      await ctx.db.insert('activityLogs', {
+        issueId: existing._id,
+        userId: caller._id,
+        usernameSnapshot: caller.username,
+        issueTitleSnapshot: nextTitle,
+        actionType: 'category_changed',
+        oldValue: existing.category,
+        newValue: args.category,
+        createdAt: now,
+      });
+    }
+
+    if (args.assignedTo !== undefined) {
+      const nextAssignee = args.assignedTo === null ? undefined : args.assignedTo;
+      if (nextAssignee !== existing.assignedTo) {
+        const oldProfile = existing.assignedTo ? await ctx.db.get(existing.assignedTo) : null;
+        const newProfile = nextAssignee ? await ctx.db.get(nextAssignee) : null;
+        await ctx.db.insert('activityLogs', {
+          issueId: existing._id,
+          userId: caller._id,
+          usernameSnapshot: caller.username,
+          issueTitleSnapshot: nextTitle,
+          actionType: 'assignment_changed',
+          oldValue: oldProfile?.username ?? 'Unassigned',
+          newValue: newProfile?.username ?? 'Unassigned',
+          createdAt: now,
+        });
+      }
+    }
+
+    if (
+      (args.title !== undefined && nextTitle !== existing.title) ||
+      (args.description !== undefined && args.description.trim() !== existing.description)
+    ) {
+      await ctx.db.insert('activityLogs', {
+        issueId: existing._id,
+        userId: caller._id,
+        usernameSnapshot: caller.username,
+        issueTitleSnapshot: nextTitle,
+        actionType: 'issue_updated',
+        oldValue: existing.title,
+        newValue: nextTitle,
+        createdAt: now,
+      });
+    }
+
+    const updated = await ctx.db.get(existing._id);
+    return mapIssue(updated!);
+  },
+});
+
+export const softDeleteIssue = mutation({
+  args: { sessionToken: v.string(), issueId: v.id('issues') },
+  handler: async (ctx, { sessionToken, issueId }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    if (caller.role !== 'owner') {
+      throw new Error('Only board owners can delete issues.');
+    }
+    const existing = await ctx.db.get(issueId);
+    if (!existing) throw new Error('Issue not found.');
+
+    const now = Date.now();
+    await ctx.db.patch(issueId, { deletedAt: now, updatedAt: now });
+    await ctx.db.insert('activityLogs', {
+      issueId,
+      userId: caller._id,
+      usernameSnapshot: caller.username,
+      issueTitleSnapshot: existing.title,
+      actionType: 'issue_deleted',
+      oldValue: 'active',
+      newValue: 'deleted',
+      createdAt: now,
+    });
+  },
+});
+
+export const restoreIssue = mutation({
+  args: { sessionToken: v.string(), issueId: v.id('issues') },
+  handler: async (ctx, { sessionToken, issueId }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    if (caller.role !== 'owner') {
+      throw new Error('Only board owners can restore deleted issues.');
+    }
+    const existing = await ctx.db.get(issueId);
+    if (!existing) throw new Error('Issue not found.');
+
+    const now = Date.now();
+    await ctx.db.patch(issueId, { deletedAt: undefined, updatedAt: now });
+    await ctx.db.insert('activityLogs', {
+      issueId,
+      userId: caller._id,
+      usernameSnapshot: caller.username,
+      issueTitleSnapshot: existing.title,
+      actionType: 'issue_restored',
+      oldValue: 'deleted',
+      newValue: 'active',
+      createdAt: now,
+    });
+  },
+});
+
+export const getIssueDetails = query({
+  args: { sessionToken: v.string(), issueId: v.id('issues') },
+  handler: async (ctx, { sessionToken, issueId }) => {
+    await requireSessionProfile(ctx, sessionToken);
+
+    const comments = await ctx.db
+      .query('comments')
+      .withIndex('by_issueId', (q) => q.eq('issueId', issueId))
+      .collect();
+
+    const attachments = await ctx.db
+      .query('attachments')
+      .withIndex('by_issueId', (q) => q.eq('issueId', issueId))
+      .collect();
+
+    const mappedAttachments = await Promise.all(
+      attachments.map(async (att) => ({
+        id: att._id,
+        issue_id: att.issueId,
+        uploaded_by: att.uploadedBy,
+        file_name: att.fileName,
+        file_path: att.storageId,
+        file_type: att.fileType,
+        file_size: att.fileSize,
+        url: await ctx.storage.getUrl(att.storageId),
+        created_at: new Date(att.createdAt).toISOString(),
+      }))
+    );
+
+    return {
+      comments: comments.map((c) => ({
+        id: c._id,
+        issue_id: c.issueId,
+        user_id: c.userId,
+        comment: c.comment,
+        created_at: new Date(c.createdAt).toISOString(),
+      })),
+      attachments: mappedAttachments.reverse(),
+    };
+  },
+});
+
+export const addComment = mutation({
+  args: {
+    sessionToken: v.string(),
+    issueId: v.id('issues'),
+    comment: v.string(),
+  },
+  handler: async (ctx, { sessionToken, issueId, comment }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const trimmed = comment.trim();
+    if (!trimmed) throw new Error('Comment cannot be empty.');
+
+    const issue = await ctx.db.get(issueId);
+    if (!issue) throw new Error('Issue not found.');
+
+    const now = Date.now();
+    const id = await ctx.db.insert('comments', {
+      issueId,
+      userId: caller._id,
+      comment: trimmed,
+      createdAt: now,
+    });
+
+    await ctx.db.insert('activityLogs', {
+      issueId,
+      userId: caller._id,
+      usernameSnapshot: caller.username,
+      issueTitleSnapshot: issue.title,
+      actionType: 'comment_added',
+      newValue: trimmed.slice(0, 120),
+      createdAt: now,
+    });
+
+    return {
+      id,
+      issue_id: issueId,
+      user_id: caller._id,
+      comment: trimmed,
+      created_at: new Date(now).toISOString(),
+    };
+  },
+});
+
+export const generateUploadUrl = mutation({
+  args: { sessionToken: v.string() },
+  handler: async (ctx, { sessionToken }) => {
+    await requireSessionProfile(ctx, sessionToken);
+    return await ctx.storage.generateUploadUrl();
+  },
+});
+
+export const saveAttachment = mutation({
+  args: {
+    sessionToken: v.string(),
+    issueId: v.id('issues'),
+    storageId: v.id('_storage'),
+    fileName: v.string(),
+    fileType: v.string(),
+    fileSize: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const caller = await requireSessionProfile(ctx, args.sessionToken);
+    const issue = await ctx.db.get(args.issueId);
+    if (!issue) throw new Error('Issue not found.');
+
+    const now = Date.now();
+    const id = await ctx.db.insert('attachments', {
+      issueId: args.issueId,
+      uploadedBy: caller._id,
+      storageId: args.storageId,
+      fileName: args.fileName,
+      fileType: args.fileType,
+      fileSize: args.fileSize,
+      createdAt: now,
+    });
+
+    await ctx.db.insert('activityLogs', {
+      issueId: args.issueId,
+      userId: caller._id,
+      usernameSnapshot: caller.username,
+      issueTitleSnapshot: issue.title,
+      actionType: 'attachment_uploaded',
+      newValue: args.fileName,
+      createdAt: now,
+    });
+
+    const url = await ctx.storage.getUrl(args.storageId);
+    return {
+      id,
+      issue_id: args.issueId,
+      uploaded_by: caller._id,
+      file_name: args.fileName,
+      file_path: args.storageId,
+      file_type: args.fileType,
+      file_size: args.fileSize,
+      url,
+      created_at: new Date(now).toISOString(),
+    };
+  },
+});
+
+export const removeAttachment = mutation({
+  args: {
+    sessionToken: v.string(),
+    attachmentId: v.id('attachments'),
+  },
+  handler: async (ctx, { sessionToken, attachmentId }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const att = await ctx.db.get(attachmentId);
+    if (!att) throw new Error('Attachment not found.');
+
+    const canRemove =
+      caller.role === 'owner' ||
+      caller.role === 'developer' ||
+      att.uploadedBy === caller._id;
+
+    if (!canRemove) {
+      throw new Error('You do not have permission to remove this attachment.');
+    }
+
+    const issue = await ctx.db.get(att.issueId);
+    await ctx.storage.delete(att.storageId);
+    await ctx.db.delete(attachmentId);
+
+    await ctx.db.insert('activityLogs', {
+      issueId: att.issueId,
+      userId: caller._id,
+      usernameSnapshot: caller.username,
+      issueTitleSnapshot: issue?.title,
+      actionType: 'attachment_removed',
+      oldValue: att.fileName,
+      createdAt: Date.now(),
+    });
+  },
+});
+
+export const updateMemberRole = mutation({
+  args: {
+    sessionToken: v.string(),
+    memberId: v.id('profiles'),
+    role: roleValidator,
+  },
+  handler: async (ctx, { sessionToken, memberId, role }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    if (caller.role !== 'owner') {
+      throw new Error('Only board owners can change member roles.');
+    }
+    await ctx.db.patch(memberId, { role, updatedAt: Date.now() });
+  },
+});
+
+export const toggleMemberActive = mutation({
+  args: {
+    sessionToken: v.string(),
+    memberId: v.id('profiles'),
+    isActive: v.boolean(),
+  },
+  handler: async (ctx, { sessionToken, memberId, isActive }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    if (caller.role !== 'owner') {
+      throw new Error('Only board owners can activate or deactivate members.');
+    }
+    await ctx.db.patch(memberId, { isActive, updatedAt: Date.now() });
+  },
+});
+
+export const inviteMember = mutation({
+  args: {
+    sessionToken: v.string(),
+    email: v.string(),
+    role: roleValidator,
+  },
+  handler: async (ctx, { sessionToken, email, role }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    if (caller.role !== 'owner') {
+      throw new Error('Only board owners can invite team members.');
+    }
+
+    const normalized = email.trim().toLowerCase();
+    if (!normalized.includes('@')) throw new Error('Enter a valid email address.');
+
+    const now = Date.now();
+    const id = await ctx.db.insert('teamInvitations', {
+      email: normalized,
+      role,
+      invitedBy: caller._id,
+      createdAt: now,
+    });
+
+    return {
+      id,
+      email: normalized,
+      role,
+      invited_by: caller._id as Id<'profiles'>,
+      accepted_at: null,
+      created_at: new Date(now).toISOString(),
+    };
+  },
+});

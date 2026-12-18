@@ -1,0 +1,174 @@
+import React, { createContext, useCallback, useContext, useState } from 'react';
+import { useMutation, useQuery } from 'convex/react';
+import { anyApi } from 'convex/server';
+import { isConvexConfigured } from '@/lib/convex';
+import type { Profile } from '@/types/database';
+
+const SESSION_STORAGE_KEY = 'sdcb_convex_session_token';
+
+interface AuthContextValue {
+  sessionToken: string | null;
+  profile: Profile | null;
+  loading: boolean;
+  error: string | null;
+  isConfigured: boolean;
+  continueAsGuest: (username: string) => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (email: string, password: string, username: string) => Promise<void>;
+  upgradeToVerifiedAccount: (email: string, password: string) => Promise<void>;
+  updateDisplayName: (username: string) => Promise<void>;
+  signOut: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
+  const [sessionToken, setSessionToken] = useState<string | null>(() =>
+    localStorage.getItem(SESSION_STORAGE_KEY)
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  const queriedProfile = useQuery(
+    anyApi.auth.getSessionProfile,
+    sessionToken ? { sessionToken } : 'skip'
+  ) as Profile | null | undefined;
+
+  const loading = Boolean(sessionToken) && queriedProfile === undefined;
+  const profile = sessionToken ? queriedProfile ?? null : null;
+
+  const mContinueAsGuest = useMutation(anyApi.auth.continueAsGuest);
+  const mSignIn = useMutation(anyApi.auth.signInWithEmail);
+  const mSignUp = useMutation(anyApi.auth.signUpWithEmail);
+  const mUpgrade = useMutation(anyApi.auth.upgradeToVerifiedAccount);
+  const mUpdateName = useMutation(anyApi.auth.updateDisplayName);
+  const mSignOut = useMutation(anyApi.auth.signOut);
+
+  const persistToken = (token: string) => {
+    localStorage.setItem(SESSION_STORAGE_KEY, token);
+    setSessionToken(token);
+  };
+
+  const continueAsGuest = useCallback(
+    async (username: string) => {
+      setError(null);
+      const res = await mContinueAsGuest({
+        username,
+        existingSessionToken: sessionToken ?? undefined,
+      });
+      persistToken(res.sessionToken);
+    },
+    [mContinueAsGuest, sessionToken]
+  );
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      setError(null);
+      const res = await mSignIn({ email, password });
+      persistToken(res.sessionToken);
+    },
+    [mSignIn]
+  );
+
+  const signUpWithEmail = useCallback(
+    async (email: string, password: string, username: string) => {
+      setError(null);
+      const res = await mSignUp({ email, password, username });
+      persistToken(res.sessionToken);
+    },
+    [mSignUp]
+  );
+
+  const upgradeToVerifiedAccount = useCallback(
+    async (email: string, password: string) => {
+      if (!sessionToken) throw new Error('Not authenticated');
+      setError(null);
+      await mUpgrade({ sessionToken, email, password });
+    },
+    [mUpgrade, sessionToken]
+  );
+
+  const updateDisplayName = useCallback(
+    async (username: string) => {
+      if (!sessionToken) throw new Error('Not authenticated');
+      setError(null);
+      await mUpdateName({ sessionToken, username });
+    },
+    [mUpdateName, sessionToken]
+  );
+
+  const signOut = useCallback(async () => {
+    if (sessionToken) {
+      try {
+        await mSignOut({ sessionToken });
+      } catch {
+        // Ignore network errors on sign out
+      }
+    }
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+    setSessionToken(null);
+  }, [mSignOut, sessionToken]);
+
+  return (
+    <AuthContext.Provider
+      value={{
+        sessionToken,
+        profile,
+        loading,
+        error,
+        isConfigured: true,
+        continueAsGuest,
+        signInWithEmail,
+        signUpWithEmail,
+        upgradeToVerifiedAccount,
+        updateDisplayName,
+        signOut,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  if (!isConvexConfigured) {
+    return (
+      <AuthContext.Provider
+        value={{
+          sessionToken: null,
+          profile: null,
+          loading: false,
+          error: null,
+          isConfigured: false,
+          continueAsGuest: async () => {
+            throw new Error('Convex is not configured');
+          },
+          signInWithEmail: async () => {
+            throw new Error('Convex is not configured');
+          },
+          signUpWithEmail: async () => {
+            throw new Error('Convex is not configured');
+          },
+          upgradeToVerifiedAccount: async () => {
+            throw new Error('Convex is not configured');
+          },
+          updateDisplayName: async () => {
+            throw new Error('Convex is not configured');
+          },
+          signOut: async () => {},
+        }}
+      >
+        {children}
+      </AuthContext.Provider>
+    );
+  }
+
+  return <ConfiguredAuthProvider>{children}</ConfiguredAuthProvider>;
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used within an AuthProvider');
+  }
+  return ctx;
+}
