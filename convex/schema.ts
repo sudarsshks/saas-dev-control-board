@@ -152,6 +152,7 @@ export default defineSchema({
     pageId: v.optional(v.id('whiteboardPages')),
     type: v.union(
       v.literal('pen'),
+      v.literal('highlighter'),
       v.literal('rect'),
       v.literal('circle'),
       v.literal('arrow'),

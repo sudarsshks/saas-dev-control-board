@@ -7,6 +7,7 @@ import {
   Circle,
   Download,
   Eraser,
+  Highlighter,
   ImagePlus,
   LayoutGrid,
   ListPlus,
@@ -34,7 +35,16 @@ import { ALL_CATEGORIES, ALL_PRIORITIES, CATEGORY_META, PRIORITY_META } from '@/
 import { cn, formatRelativeTime } from '@/lib/utils';
 import type { IssueCategory, IssuePriority } from '@/types/database';
 
-type Tool = 'select' | 'pen' | 'rect' | 'circle' | 'arrow' | 'text' | 'pin' | 'eraser';
+type Tool =
+  | 'select'
+  | 'pen'
+  | 'highlighter'
+  | 'rect'
+  | 'circle'
+  | 'arrow'
+  | 'text'
+  | 'pin'
+  | 'eraser';
 type PinColor = 'amber' | 'red' | 'blue' | 'emerald';
 type SelectedBoardTarget = null | 'default-team' | string;
 type PaperType = 'dot' | 'lined' | 'unruled' | 'grid' | 'chequered' | 'observation';
@@ -122,7 +132,7 @@ interface WhiteboardBoard {
 
 interface WhiteboardElement {
   id: string;
-  type: 'pen' | 'rect' | 'circle' | 'arrow' | 'text' | 'image' | 'eraser';
+  type: 'pen' | 'highlighter' | 'rect' | 'circle' | 'arrow' | 'text' | 'image' | 'eraser';
   points: Point[];
   x: number;
   y: number;
@@ -157,7 +167,7 @@ interface WhiteboardCursor {
   y: number;
 }
 
-const COLORS = ['#0f172a', '#2563eb', '#dc2626', '#059669', '#d97706', '#7c3aed'];
+const COLORS = ['#0f172a', '#2563eb', '#dc2626', '#059669', '#d97706', '#facc15', '#7c3aed'];
 const PIN_COLOR_STYLES: Record<PinColor, { bg: string; border: string; dot: string }> = {
   amber: { bg: 'bg-amber-50', border: 'border-amber-300', dot: 'bg-amber-500' },
   red: { bg: 'bg-red-50', border: 'border-red-300', dot: 'bg-red-500' },
@@ -321,7 +331,10 @@ export function WhiteboardPage() {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
-      if (el.type === 'pen' && el.points.length > 0) {
+      if ((el.type === 'pen' || el.type === 'highlighter') && el.points.length > 0) {
+        if (el.type === 'highlighter') {
+          ctx.globalAlpha = 0.35;
+        }
         ctx.beginPath();
         ctx.moveTo(el.points[0].x, el.points[0].y);
         for (let i = 1; i < el.points.length; i++) {
@@ -394,7 +407,7 @@ export function WhiteboardPage() {
   );
 
   const getElementBounds = useCallback((el: WhiteboardElement) => {
-    if (el.type === 'pen' || el.type === 'eraser') {
+    if (el.type === 'pen' || el.type === 'highlighter' || el.type === 'eraser') {
       if (el.points.length === 0) return { x: el.x, y: el.y, w: 20, h: 20 };
       let minX = Infinity,
         minY = Infinity,
@@ -461,7 +474,10 @@ export function WhiteboardPage() {
     }
 
     if (drawing) {
-      if ((tool === 'pen' || tool === 'eraser') && draftPoints.length > 0) {
+      if (
+        (tool === 'pen' || tool === 'highlighter' || tool === 'eraser') &&
+        draftPoints.length > 0
+      ) {
         drawElement(ctx, {
           type: tool,
           points: draftPoints,
@@ -470,7 +486,12 @@ export function WhiteboardPage() {
           width: 0,
           height: 0,
           color,
-          strokeWidth: tool === 'eraser' ? eraserSize : strokeWidth,
+          strokeWidth:
+            tool === 'eraser'
+              ? eraserSize
+              : tool === 'highlighter'
+              ? strokeWidth * 6
+              : strokeWidth,
           text: '',
         });
       } else if (
@@ -662,7 +683,7 @@ export function WhiteboardPage() {
     setSelectedElementId(null);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrawing(true);
-    if (tool === 'pen' || tool === 'eraser') {
+    if (tool === 'pen' || tool === 'highlighter' || tool === 'eraser') {
       setDraftPoints([pt]);
     } else {
       setDraftStart(pt);
@@ -757,7 +778,7 @@ export function WhiteboardPage() {
     }
 
     if (!drawing) return;
-    if (tool === 'pen' || tool === 'eraser') {
+    if (tool === 'pen' || tool === 'highlighter' || tool === 'eraser') {
       setDraftPoints((prev) => [...prev, pt]);
     } else {
       setDraftEnd(pt);
@@ -949,7 +970,10 @@ export function WhiteboardPage() {
     const tempId = `pending-${Date.now()}-${Math.random()}`;
     let pendingEl: WhiteboardElement | null = null;
 
-    if ((currentTool === 'pen' || currentTool === 'eraser') && currentPoints.length > 0) {
+    if (
+      (currentTool === 'pen' || currentTool === 'highlighter' || currentTool === 'eraser') &&
+      currentPoints.length > 0
+    ) {
       const pointsToSave =
         currentPoints.length === 1 ? [currentPoints[0], currentPoints[0]] : currentPoints;
       pendingEl = {
@@ -961,7 +985,12 @@ export function WhiteboardPage() {
         width: 0,
         height: 0,
         color,
-        strokeWidth: currentTool === 'eraser' ? eraserSize : strokeWidth,
+        strokeWidth:
+          currentTool === 'eraser'
+            ? eraserSize
+            : currentTool === 'highlighter'
+            ? strokeWidth * 6
+            : strokeWidth,
         text: '',
         createdBy: profile?.id ?? '',
         createdByName: profile?.username ?? '',
@@ -1072,6 +1101,7 @@ export function WhiteboardPage() {
   const tools: { id: Tool; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'select', label: 'Select', icon: MousePointer },
     { id: 'pen', label: 'Draw', icon: PenTool },
+    { id: 'highlighter', label: 'Highlighter', icon: Highlighter },
     { id: 'rect', label: 'Box / Card', icon: Square },
     { id: 'circle', label: 'Circle', icon: Circle },
     { id: 'arrow', label: 'Arrow', icon: ArrowUpRight },
