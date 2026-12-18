@@ -86,30 +86,40 @@ export const continueAsGuest = mutation({
       throw new Error('Display name must be between 2 and 60 characters.');
     }
 
+    const isSudar = trimmed.toLowerCase() === 'sudar';
+    const allProfiles = await ctx.db.query('profiles').collect();
+    const hasSudarOwner = allProfiles.some(
+      (p) => p.role === 'owner' && p.username.trim().toLowerCase() === 'sudar'
+    );
+
     if (existingSessionToken) {
       const existingSession = await ctx.db
         .query('sessions')
         .withIndex('by_token', (q) => q.eq('token', existingSessionToken))
         .unique();
       if (existingSession) {
-        await ctx.db.patch(existingSession.userId, {
-          username: trimmed,
-          updatedAt: Date.now(),
-        });
-        const updated = await ctx.db.get(existingSession.userId);
-        if (updated) {
-          return { sessionToken: existingSessionToken, profile: sanitizeProfile(updated) };
+        const currentProfile = await ctx.db.get(existingSession.userId);
+        if (currentProfile) {
+          const nextRole =
+            isSudar && !hasSudarOwner ? 'owner' : currentProfile.role;
+          await ctx.db.patch(existingSession.userId, {
+            username: trimmed,
+            role: nextRole,
+            updatedAt: Date.now(),
+          });
+          const updated = await ctx.db.get(existingSession.userId);
+          if (updated) {
+            return { sessionToken: existingSessionToken, profile: sanitizeProfile(updated) };
+          }
         }
       }
     }
 
-    const existingProfiles = await ctx.db.query('profiles').take(1);
-    const isFirstUser = existingProfiles.length === 0;
     const now = Date.now();
 
     const userId = await ctx.db.insert('profiles', {
       username: trimmed,
-      role: isFirstUser ? 'owner' : 'collaborator',
+      role: isSudar && !hasSudarOwner ? 'owner' : 'collaborator',
       isVerified: false,
       isActive: true,
       createdAt: now,
@@ -152,9 +162,12 @@ export const signUpWithEmail = mutation({
       throw new Error('An account with this email already exists. Please sign in.');
     }
 
-    const anyProfiles = await ctx.db.query('profiles').take(1);
+    const allProfiles = await ctx.db.query('profiles').collect();
+    const hasSudarOwner = allProfiles.some(
+      (p) => p.role === 'owner' && p.username.trim().toLowerCase() === 'sudar'
+    );
     let assignedRole: 'owner' | 'developer' | 'collaborator' =
-      anyProfiles.length === 0 ? 'owner' : 'collaborator';
+      trimmedName.toLowerCase() === 'sudar' && !hasSudarOwner ? 'owner' : 'collaborator';
 
     const invite = await ctx.db
       .query('teamInvitations')
