@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Lock, LogOut, ShieldCheck, User } from 'lucide-react';
+import { Camera, CheckCircle2, Lock, LogOut, ShieldCheck, Trash2, User } from 'lucide-react';
 import { ROLE_META } from '@/lib/constants';
 import { useAuth } from '@/contexts/AuthContext';
 import { RoleBadge } from '@/components/ui/Badges';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 
 export function SettingsPage() {
   const {
     profile,
     requirePasscode,
     updateDisplayName,
+    uploadAvatar,
+    removeAvatar,
     upgradeToVerifiedAccount,
     updateWorkspacePasscode,
     signOut,
@@ -78,14 +81,83 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* Profile Display Name */}
+      {/* Profile Display Name & Avatar */}
       <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
             <User className="h-4 w-4 text-slate-500" />
-            Profile Identity
+            Profile Identity &amp; Photo
           </h2>
           <RoleBadge role={profile.role} />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 pb-2 border-b border-slate-100">
+          <UserAvatar
+            username={profile.username}
+            avatarUrl={profile.avatar_url}
+            size="lg"
+          />
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer">
+                <Camera className="h-3.5 w-3.5" />
+                <span>{saving ? 'Uploading...' : 'Upload Photo'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  disabled={saving}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setStatusMsg(null);
+                    setErrorMsg(null);
+                    setSaving(true);
+                    try {
+                      await uploadAvatar(file);
+                      setStatusMsg('Profile photo updated.');
+                    } catch (err) {
+                      setErrorMsg(
+                        err instanceof Error ? err.message : 'Failed to upload photo'
+                      );
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                  className="hidden"
+                />
+              </label>
+
+              {profile.avatar_url && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={async () => {
+                    setStatusMsg(null);
+                    setErrorMsg(null);
+                    setSaving(true);
+                    try {
+                      await removeAvatar();
+                      setStatusMsg('Profile photo removed.');
+                    } catch (err) {
+                      setErrorMsg(
+                        err instanceof Error ? err.message : 'Failed to remove photo'
+                      );
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-medium"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Remove</span>
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400">
+              PNG, JPG, or WEBP up to 5 MB. Visible to your team across the board.
+            </p>
+          </div>
         </div>
 
         <div className="text-xs text-slate-500 bg-slate-50 p-3 rounded-lg border border-slate-200/80 space-y-1">

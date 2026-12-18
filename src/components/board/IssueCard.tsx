@@ -4,6 +4,7 @@ import { GripVertical, MessageSquare, Paperclip, User } from 'lucide-react';
 import { PRIORITY_META } from '@/lib/constants';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import { CategoryBadge, PriorityBadge } from '@/components/ui/Badges';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 import { useBoard } from '@/contexts/BoardContext';
 import type { Issue } from '@/types/database';
 
@@ -83,9 +84,11 @@ export function IssueCard({ issue, onSelect, isOverlay = false }: IssueCardProps
         <div className="flex items-center gap-1.5 min-w-0">
           {assignee ? (
             <span className="inline-flex items-center gap-1 text-slate-700 font-medium truncate">
-              <span className="h-4 w-4 rounded-full bg-slate-900 text-white text-[9px] flex items-center justify-center shrink-0">
-                {assignee.username.slice(0, 2).toUpperCase()}
-              </span>
+              <UserAvatar
+                username={assignee.username}
+                avatarUrl={assignee.avatar_url}
+                size="xs"
+              />
               <span className="truncate">{assignee.username}</span>
             </span>
           ) : (

@@ -19,6 +19,8 @@ interface AuthContextValue {
   signUpWithEmail: (email: string, password: string, username: string) => Promise<void>;
   upgradeToVerifiedAccount: (email: string, password: string) => Promise<void>;
   updateDisplayName: (username: string) => Promise<void>;
+  uploadAvatar: (file: File) => Promise<void>;
+  removeAvatar: () => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -49,6 +51,9 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
   const mSignUp = useMutation(anyApi.auth.signUpWithEmail);
   const mUpgrade = useMutation(anyApi.auth.upgradeToVerifiedAccount);
   const mUpdateName = useMutation(anyApi.auth.updateDisplayName);
+  const mUpdateAvatar = useMutation(anyApi.auth.updateProfileAvatar);
+  const mRemoveAvatar = useMutation(anyApi.auth.removeProfileAvatar);
+  const mGenerateUploadUrl = useMutation(anyApi.board.generateUploadUrl);
   const mSignOut = useMutation(anyApi.auth.signOut);
 
   const persistToken = (token: string) => {
@@ -117,6 +122,33 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
     [mUpdateName, sessionToken]
   );
 
+  const uploadAvatar = useCallback(
+    async (file: File) => {
+      if (!sessionToken) throw new Error('Not authenticated');
+      if (!file.type.startsWith('image/')) {
+        throw new Error('Please choose a PNG, JPG, or WEBP image.');
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        throw new Error('Profile image must be under 5 MB.');
+      }
+      const postUrl = (await mGenerateUploadUrl({ sessionToken })) as string;
+      const res = await fetch(postUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type },
+        body: file,
+      });
+      if (!res.ok) throw new Error('Failed to upload profile image.');
+      const { storageId } = (await res.json()) as { storageId: string };
+      await mUpdateAvatar({ sessionToken, storageId });
+    },
+    [mGenerateUploadUrl, mUpdateAvatar, sessionToken]
+  );
+
+  const removeAvatar = useCallback(async () => {
+    if (!sessionToken) throw new Error('Not authenticated');
+    await mRemoveAvatar({ sessionToken });
+  }, [mRemoveAvatar, sessionToken]);
+
   const signOut = useCallback(async () => {
     if (sessionToken) {
       try {
@@ -144,6 +176,8 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
         signUpWithEmail,
         upgradeToVerifiedAccount,
         updateDisplayName,
+        uploadAvatar,
+        removeAvatar,
         signOut,
       }}
     >
@@ -181,6 +215,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           updateDisplayName: async () => {
             throw new Error('Convex is not configured');
           },
+          uploadAvatar: async () => {
+            throw new Error('Convex is not configured');
+          },
+          removeAvatar: async () => {},
           signOut: async () => {},
         }}
       >

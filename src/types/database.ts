@@ -29,6 +29,7 @@ export interface Profile {
   id: string;
   username: string;
   email: string | null;
+  avatar_url?: string | null;
   role: UserRole;
   is_verified: boolean;
   is_active: boolean;

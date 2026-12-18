@@ -1,4 +1,4 @@
-import { mutation, query } from './_generated/server';
+import { mutation, query, type QueryCtx } from './_generated/server';
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import {
@@ -32,11 +32,12 @@ function mapIssue(
   };
 }
 
-function mapProfile(p: Doc<'profiles'>) {
+async function mapProfile(ctx: QueryCtx, p: Doc<'profiles'>) {
   return {
     id: p._id,
     username: p.username,
     email: p.email ?? null,
+    avatar_url: p.avatarStorageId ? await ctx.storage.getUrl(p.avatarStorageId) : null,
     role: p.role,
     is_verified: p.isVerified,
     is_active: p.isActive,
@@ -111,7 +112,7 @@ export const getBoardData = query({
       issues: visibleIssues.map((i) =>
         mapIssue(i, commentCounts.get(i._id) ?? 0, attachmentCounts.get(i._id) ?? 0)
       ),
-      profiles: sortedProfiles.map(mapProfile),
+      profiles: await Promise.all(sortedProfiles.map((p) => mapProfile(ctx, p))),
       activityLogs: logs.map(mapActivityLog),
       invitations: invitations.map((inv) => ({
         id: inv._id,

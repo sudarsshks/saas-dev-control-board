@@ -47,11 +47,12 @@ export async function requireSessionProfile(
   return profile;
 }
 
-function sanitizeProfile(p: Doc<'profiles'>) {
+async function sanitizeProfile(ctx: QueryCtx | MutationCtx, p: Doc<'profiles'>) {
   return {
     id: p._id,
     username: p.username,
     email: p.email ?? null,
+    avatar_url: p.avatarStorageId ? await ctx.storage.getUrl(p.avatarStorageId) : null,
     role: p.role,
     is_verified: p.isVerified,
     is_active: p.isActive,
@@ -124,7 +125,7 @@ export const getSessionProfile = query({
     if (!session) return null;
     const profile = await ctx.db.get(session.userId);
     if (!profile) return null;
-    return sanitizeProfile(profile);
+    return await sanitizeProfile(ctx, profile);
   },
 });
 
@@ -163,7 +164,10 @@ export const continueAsGuest = mutation({
           });
           const updated = await ctx.db.get(existingSession.userId);
           if (updated) {
-            return { sessionToken: existingSessionToken, profile: sanitizeProfile(updated) };
+            return {
+              sessionToken: existingSessionToken,
+              profile: await sanitizeProfile(ctx, updated),
+            };
           }
         }
       }
@@ -197,7 +201,7 @@ export const continueAsGuest = mutation({
     });
 
     const created = await ctx.db.get(userId);
-    return { sessionToken: token, profile: sanitizeProfile(created!) };
+    return { sessionToken: token, profile: await sanitizeProfile(ctx, created!) };
   },
 });
 
@@ -260,7 +264,7 @@ export const signUpWithEmail = mutation({
     const token = generateRandomToken();
     await ctx.db.insert('sessions', { userId, token, createdAt: now });
     const created = await ctx.db.get(userId);
-    return { sessionToken: token, profile: sanitizeProfile(created!) };
+    return { sessionToken: token, profile: await sanitizeProfile(ctx, created!) };
   },
 });
 
@@ -292,7 +296,7 @@ export const signInWithEmail = mutation({
       createdAt: Date.now(),
     });
 
-    return { sessionToken: token, profile: sanitizeProfile(profile) };
+    return { sessionToken: token, profile: await sanitizeProfile(ctx, profile) };
   },
 });
 
@@ -338,7 +342,7 @@ export const upgradeToVerifiedAccount = mutation({
     });
 
     const updated = await ctx.db.get(profile._id);
-    return sanitizeProfile(updated!);
+    return await sanitizeProfile(ctx, updated!);
   },
 });
 
@@ -360,7 +364,50 @@ export const updateDisplayName = mutation({
     });
 
     const updated = await ctx.db.get(profile._id);
-    return sanitizeProfile(updated!);
+    return await sanitizeProfile(ctx, updated!);
+  },
+});
+
+export const updateProfileAvatar = mutation({
+  args: {
+    sessionToken: v.string(),
+    storageId: v.id('_storage'),
+  },
+  handler: async (ctx, { sessionToken, storageId }) => {
+    const profile = await requireSessionProfile(ctx, sessionToken);
+    if (profile.avatarStorageId) {
+      try {
+        await ctx.storage.delete(profile.avatarStorageId);
+      } catch {
+        // Ignore if old file was already deleted
+      }
+    }
+    await ctx.db.patch(profile._id, {
+      avatarStorageId: storageId,
+      updatedAt: Date.now(),
+    });
+    const updated = await ctx.db.get(profile._id);
+    return await sanitizeProfile(ctx, updated!);
+  },
+});
+
+export const removeProfileAvatar = mutation({
+  args: { sessionToken: v.string() },
+  handler: async (ctx, { sessionToken }) => {
+    const profile = await requireSessionProfile(ctx, sessionToken);
+    if (profile.avatarStorageId) {
+      try {
+        await ctx.storage.delete(profile.avatarStorageId);
+      } catch {
+        // Ignore if old file was already deleted
+      }
+    }
+    await ctx.db.patch(profile._id, {
+      avatarStorageId: undefined,
+      updatedAt: Date.now(),
+    });
+    const updated = await ctx.db.get(profile._id);
+    return await sanitizeProfile(ctx, updated!);
   },
 });
 

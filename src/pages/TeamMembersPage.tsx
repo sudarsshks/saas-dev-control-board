@@ -5,6 +5,7 @@ import { canManageTeam } from '@/lib/permissions';
 import { useAuth } from '@/contexts/AuthContext';
 import { useBoard } from '@/contexts/BoardContext';
 import { RoleBadge } from '@/components/ui/Badges';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 import type { Profile, UserRole } from '@/types/database';
 
 export function TeamMembersPage() {
@@ -140,9 +141,11 @@ export function TeamMembersPage() {
                   <tr key={member.id} className={!member.is_active ? 'opacity-50 bg-slate-50' : ''}>
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-2.5">
-                        <div className="h-8 w-8 rounded-full bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
-                          {member.username.slice(0, 2).toUpperCase()}
-                        </div>
+                        <UserAvatar
+                          username={member.username}
+                          avatarUrl={member.avatar_url}
+                          size="md"
+                        />
                         <div>
                           <div className="font-medium text-slate-900">
                             {member.username}

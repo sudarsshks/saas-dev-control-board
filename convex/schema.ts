@@ -48,6 +48,7 @@ export default defineSchema({
     username: v.string(),
     email: v.optional(v.string()),
     passwordHash: v.optional(v.string()),
+    avatarStorageId: v.optional(v.id('_storage')),
     role: roleValidator,
     isVerified: v.boolean(),
     isActive: v.boolean(),

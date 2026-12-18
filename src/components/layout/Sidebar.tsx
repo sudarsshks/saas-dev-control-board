@@ -14,6 +14,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { RoleBadge } from '@/components/ui/Badges';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -109,17 +110,20 @@ export function Sidebar({
       {profile && (
         <div className="p-3 border-t border-slate-100 shrink-0">
           {collapsed ? (
-            <div
-              className="h-8 w-8 mx-auto rounded-full bg-slate-900 text-white flex items-center justify-center text-xs font-semibold"
-              title={`${profile.username} (${profile.role})`}
-            >
-              {profile.username.slice(0, 2).toUpperCase()}
+            <div className="flex justify-center" title={`${profile.username} (${profile.role})`}>
+              <UserAvatar
+                username={profile.username}
+                avatarUrl={profile.avatar_url}
+                size="md"
+              />
             </div>
           ) : (
             <div className="flex items-center gap-2.5">
-              <div className="h-8 w-8 rounded-full bg-slate-900 text-white flex items-center justify-center text-xs font-semibold shrink-0">
-                {profile.username.slice(0, 2).toUpperCase()}
-              </div>
+              <UserAvatar
+                username={profile.username}
+                avatarUrl={profile.avatar_url}
+                size="md"
+              />
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-slate-900 truncate">
                   {profile.username}
