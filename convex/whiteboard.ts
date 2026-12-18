@@ -45,21 +45,26 @@ export const createPersonalBoard = mutation({
   args: {
     sessionToken: v.string(),
     title: v.string(),
+    kind: v.optional(v.union(v.literal('team'), v.literal('personal'))),
     allowOthersEdit: v.optional(v.boolean()),
   },
-  handler: async (ctx, { sessionToken, title, allowOthersEdit }) => {
+  handler: async (ctx, { sessionToken, title, kind, allowOthersEdit }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
     const trimmed = title.trim();
     if (trimmed.length < 2 || trimmed.length > 80) {
       throw new Error('Board title must be between 2 and 80 characters.');
     }
+    const boardKind = kind ?? 'personal';
+    if (boardKind === 'team' && caller.role === 'collaborator') {
+      throw new Error('Only owners and developers can create team whiteboards.');
+    }
     const now = Date.now();
     return await ctx.db.insert('whiteboardBoards', {
       title: trimmed,
-      kind: 'personal',
+      kind: boardKind,
       ownerId: caller._id,
       ownerName: caller.username,
-      allowOthersEdit: allowOthersEdit ?? false,
+      allowOthersEdit: boardKind === 'team' ? true : allowOthersEdit ?? false,
       createdAt: now,
       updatedAt: now,
     });

@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from 'convex/react';
 import { anyApi } from 'convex/server';
 import {
+  ArrowLeft,
   ArrowUpRight,
   Circle,
   Download,
   Eraser,
   ImagePlus,
+  LayoutGrid,
   ListPlus,
   Lock,
   MapPin,
@@ -34,7 +36,7 @@ import type { IssueCategory, IssuePriority } from '@/types/database';
 
 type Tool = 'select' | 'pen' | 'rect' | 'circle' | 'arrow' | 'text' | 'pin' | 'eraser';
 type PinColor = 'amber' | 'red' | 'blue' | 'emerald';
-type BoardTab = 'team' | 'personal';
+type SelectedBoardTarget = null | 'default-team' | string;
 
 interface Point {
   x: number;
@@ -111,10 +113,10 @@ export function WhiteboardPage() {
   const [imageTick, setImageTick] = useState(0);
   const [uploadingImage, setUploadingImage] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<BoardTab>('team');
-  const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
+  const [selectedTarget, setSelectedTarget] = useState<SelectedBoardTarget>(null);
   const [newBoardModalOpen, setNewBoardModalOpen] = useState(false);
   const [newBoardTitle, setNewBoardTitle] = useState('');
+  const [newBoardKind, setNewBoardKind] = useState<'team' | 'personal'>('team');
   const [newBoardAllowEdit, setNewBoardAllowEdit] = useState(false);
 
   const boards =
@@ -123,26 +125,17 @@ export function WhiteboardPage() {
       sessionToken ? { sessionToken } : 'skip'
     ) as WhiteboardBoard[] | undefined) ?? [];
 
-  // Auto-select a personal board when switching to the Personal & Member Boards tab
-  useEffect(() => {
-    if (activeTab === 'personal') {
-      if (!selectedBoardId || !boards.some((b) => b.id === selectedBoardId)) {
-        const myBoard = boards.find((b) => b.ownerId === profile?.id);
-        setSelectedBoardId(myBoard?.id ?? boards[0]?.id ?? null);
-      }
-    }
-  }, [activeTab, boards, profile?.id, selectedBoardId]);
-
   const activeBoard: WhiteboardBoard | null =
-    activeTab === 'personal' && selectedBoardId
-      ? boards.find((b) => b.id === selectedBoardId) ?? null
+    selectedTarget && selectedTarget !== 'default-team'
+      ? boards.find((b) => b.id === selectedTarget) ?? null
       : null;
 
-  const queryBoardId = activeTab === 'team' ? undefined : activeBoard?.id;
+  const isDefaultTeam = selectedTarget === 'default-team';
+  const queryBoardId = isDefaultTeam ? undefined : activeBoard?.id;
 
   const data = useQuery(
     anyApi.whiteboard.getWhiteboard,
-    sessionToken && (activeTab === 'team' || queryBoardId)
+    sessionToken && selectedTarget !== null && (isDefaultTeam || queryBoardId)
       ? { sessionToken, ...(queryBoardId ? { boardId: queryBoardId } : {}) }
       : 'skip'
   ) as
@@ -200,7 +193,8 @@ export function WhiteboardPage() {
     activeBoard && (activeBoard.ownerId === profile?.id || profile?.role === 'owner')
   );
   const canDrawOnActiveBoard =
-    activeTab === 'team' ||
+    isDefaultTeam ||
+    activeBoard?.kind === 'team' ||
     Boolean(activeBoard && (isBoardOwnerOrAdmin || activeBoard.allowOthersEdit));
 
   const drawElement = useCallback(
@@ -641,20 +635,20 @@ export function WhiteboardPage() {
       const createdId = (await mCreateBoard({
         sessionToken,
         title: newBoardTitle,
-        allowOthersEdit: newBoardAllowEdit,
+        kind: newBoardKind,
+        allowOthersEdit: newBoardKind === 'team' ? true : newBoardAllowEdit,
       })) as string;
       setNewBoardModalOpen(false);
       setNewBoardTitle('');
       setNewBoardAllowEdit(false);
-      setActiveTab('personal');
-      setSelectedBoardId(createdId);
+      setSelectedTarget(createdId);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create board');
     }
   };
 
   const canClear =
-    activeTab === 'team'
+    isDefaultTeam || activeBoard?.kind === 'team'
       ? profile?.role === 'owner' || profile?.role === 'developer'
       : isBoardOwnerOrAdmin;
 
@@ -669,116 +663,233 @@ export function WhiteboardPage() {
     { id: 'eraser', label: 'Eraser', icon: Eraser },
   ];
 
+  const teamBoards = boards.filter((b) => b.kind === 'team');
+  const personalBoards = boards.filter((b) => b.kind === 'personal');
+  const canCreateTeamBoard = profile?.role === 'owner' || profile?.role === 'developer';
+
   return (
     <div className="space-y-4">
-      {/* Header + 2 Main Tabs (Centralized Team Whiteboard vs Personal & Member Boards) */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">Design Whiteboard</h1>
-          <p className="text-sm text-slate-500">
-            Collaborate on the centralized team canvas or draft on personal &amp; member boards.
-          </p>
-        </div>
-
-        <div className="inline-flex rounded-xl bg-slate-200/70 p-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab('team')}
-            className={cn(
-              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors',
-              activeTab === 'team'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            )}
-          >
-            <Users className="h-3.5 w-3.5" />
-            <span>Team Whiteboard</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('personal')}
-            className={cn(
-              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors',
-              activeTab === 'personal'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            )}
-          >
-            <User className="h-3.5 w-3.5" />
-            <span>Personal &amp; Member Boards ({boards.length})</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Personal & Member Boards Selector Bar */}
-      {activeTab === 'personal' && (
-        <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center flex-wrap gap-2">
-            <select
-              aria-label="Select personal or member board"
-              value={selectedBoardId ?? ''}
-              onChange={(e) => setSelectedBoardId(e.target.value || null)}
-              className="px-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-800"
-            >
-              {boards.length === 0 && <option value="">No personal boards yet</option>}
-              {boards.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.title} — by {b.ownerName}{' '}
-                  {b.ownerId === profile?.id ? '(Yours)' : b.allowOthersEdit ? '(Editable)' : '(View Only)'}
-                </option>
-              ))}
-            </select>
-
+      {selectedTarget === null ? (
+        /* Whiteboards Directory / List View */
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-xl font-semibold text-slate-900">Design Whiteboards</h1>
+              <p className="text-sm text-slate-500">
+                Select a public team whiteboard or personal draft to open and collaborate in real time.
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => setNewBoardModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium"
+              onClick={() => {
+                setNewBoardKind(canCreateTeamBoard ? 'team' : 'personal');
+                setNewBoardModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-medium shadow-sm"
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>New Personal Board</span>
+              <Plus className="h-4 w-4" />
+              <span>New Whiteboard</span>
             </button>
           </div>
 
-          {activeBoard && (
-            <div className="flex items-center gap-2">
-              {isBoardOwnerOrAdmin ? (
-                <>
+          {errorMsg && (
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between">
+              <span>{errorMsg}</span>
+              <button type="button" onClick={() => setErrorMsg(null)} className="underline font-medium">
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {/* Public / Team Whiteboards Section */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <Users className="h-4 w-4 text-slate-500" />
+                Public Team Whiteboards ({1 + teamBoards.length})
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {/* Default Main Team Whiteboard */}
+              <button
+                type="button"
+                onClick={() => setSelectedTarget('default-team')}
+                className="text-left bg-white rounded-xl border border-slate-200 p-4 shadow-sm hover:shadow-md hover:border-slate-300 transition-all flex flex-col gap-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                    <LayoutGrid className="h-4 w-4 text-blue-600" />
+                    Main Team Whiteboard
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-medium">
+                    Public
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Primary shared canvas for overall product architecture and layouts.
+                </p>
+                <div className="text-[11px] text-slate-400 pt-1">
+                  Open to all team members
+                </div>
+              </button>
+
+              {teamBoards.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => setSelectedTarget(b.id)}
+                  className="text-left bg-white rounded-xl border border-slate-200 p-4 shadow-sm hover:shadow-md hover:border-slate-300 transition-all flex flex-col gap-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-slate-900 truncate">
+                      {b.title}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-medium shrink-0">
+                      Public
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Created by {b.ownerName}
+                  </p>
+                  <div className="text-[11px] text-slate-400 pt-1">
+                    Updated {formatRelativeTime(new Date(b.updatedAt).toISOString())}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {/* Personal & Member Whiteboards Section */}
+          <section className="space-y-3">
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <User className="h-4 w-4 text-slate-500" />
+              Personal &amp; Member Whiteboards ({personalBoards.length})
+            </h2>
+            {personalBoards.length === 0 ? (
+              <div className="bg-white rounded-xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
+                No personal whiteboards yet. Click <strong>New Whiteboard</strong> to create a personal draft.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {personalBoards.map((b) => (
                   <button
+                    key={b.id}
                     type="button"
-                    onClick={() =>
-                      sessionToken &&
-                      mToggleBoardEdit({
-                        sessionToken,
-                        boardId: activeBoard.id,
-                        allowOthersEdit: !activeBoard.allowOthersEdit,
-                      })
-                    }
-                    className={cn(
-                      'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors',
-                      activeBoard.allowOthersEdit
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                        : 'bg-slate-50 border-slate-200 text-slate-700'
-                    )}
+                    onClick={() => setSelectedTarget(b.id)}
+                    className="text-left bg-white rounded-xl border border-slate-200 p-4 shadow-sm hover:shadow-md hover:border-slate-300 transition-all flex flex-col gap-2"
                   >
-                    {activeBoard.allowOthersEdit ? (
-                      <>
-                        <Unlock className="h-3.5 w-3.5" />
-                        <span>Others Can Edit</span>
-                      </>
-                    ) : (
-                      <>
-                        <Lock className="h-3.5 w-3.5" />
-                        <span>View-Only for Others</span>
-                      </>
-                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-slate-900 truncate">
+                        {b.title}
+                      </span>
+                      <span
+                        className={cn(
+                          'px-2 py-0.5 rounded-md border text-[11px] font-medium shrink-0',
+                          b.allowOthersEdit
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        )}
+                      >
+                        {b.allowOthersEdit ? 'Editable' : 'View Only'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      by {b.ownerName} {b.ownerId === profile?.id ? '(Yours)' : ''}
+                    </p>
+                    <div className="text-[11px] text-slate-400 pt-1">
+                      Updated {formatRelativeTime(new Date(b.updatedAt).toISOString())}
+                    </div>
                   </button>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        /* Active Whiteboard Canvas View */
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedTarget(null);
+                  setExpandedView(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>All Whiteboards</span>
+              </button>
+
+              <select
+                aria-label="Switch active whiteboard"
+                value={selectedTarget}
+                onChange={(e) => setSelectedTarget(e.target.value)}
+                className="px-3 py-1.5 text-sm font-semibold bg-white border border-slate-200 rounded-lg text-slate-900"
+              >
+                <option value="default-team">Main Team Whiteboard (Public)</option>
+                {boards.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.title} ({b.kind === 'team' ? 'Public' : `by ${b.ownerName}`})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setNewBoardKind(canCreateTeamBoard ? 'team' : 'personal');
+                  setNewBoardModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>New Board</span>
+              </button>
+
+              {activeBoard && isBoardOwnerOrAdmin && (
+                <>
+                  {activeBoard.kind === 'personal' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        sessionToken &&
+                        mToggleBoardEdit({
+                          sessionToken,
+                          boardId: activeBoard.id,
+                          allowOthersEdit: !activeBoard.allowOthersEdit,
+                        })
+                      }
+                      className={cn(
+                        'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors',
+                        activeBoard.allowOthersEdit
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                      )}
+                    >
+                      {activeBoard.allowOthersEdit ? (
+                        <>
+                          <Unlock className="h-3.5 w-3.5" />
+                          <span>Others Can Edit</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="h-3.5 w-3.5" />
+                          <span>View-Only for Others</span>
+                        </>
+                      )}
+                    </button>
+                  )}
 
                   <button
                     type="button"
                     onClick={async () => {
                       if (sessionToken) {
                         await mDeleteBoard({ sessionToken, boardId: activeBoard.id });
-                        setSelectedBoardId(null);
+                        setSelectedTarget(null);
                       }
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-medium"
@@ -787,61 +898,18 @@ export function WhiteboardPage() {
                     <span>Delete Board</span>
                   </button>
                 </>
-              ) : (
-                <span
-                  className={cn(
-                    'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border',
-                    activeBoard.allowOthersEdit
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-amber-50 text-amber-800 border-amber-200'
-                  )}
-                >
-                  {activeBoard.allowOthersEdit ? (
-                    <>
-                      <Unlock className="h-3 w-3" />
-                      <span>Editable</span>
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="h-3 w-3" />
-                      <span>View-Only (Pins Enabled)</span>
-                    </>
-                  )}
-                </span>
               )}
             </div>
+          </div>
+
+          {errorMsg && (
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between">
+              <span>{errorMsg}</span>
+              <button type="button" onClick={() => setErrorMsg(null)} className="underline font-medium">
+                Dismiss
+              </button>
+            </div>
           )}
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between">
-          <span>{errorMsg}</span>
-          <button type="button" onClick={() => setErrorMsg(null)} className="underline font-medium">
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {activeTab === 'personal' && !activeBoard ? (
-        <div className="bg-white rounded-xl border border-dashed border-slate-300 p-12 text-center space-y-3">
-          <p className="text-sm text-slate-600 font-medium">
-            No personal boards created yet.
-          </p>
-          <p className="text-xs text-slate-400">
-            Create your own personal whiteboard to draft layouts before sharing with the team.
-          </p>
-          <button
-            type="button"
-            onClick={() => setNewBoardModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Create My First Board</span>
-          </button>
-        </div>
-      ) : (
-        <>
           {/* Drawing Toolbar */}
           <div className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center flex-wrap gap-1">
@@ -1192,10 +1260,10 @@ export function WhiteboardPage() {
               })}
             </div>
           </div>
-        </>
+        </div>
       )}
 
-      {/* New Personal Board Modal */}
+      {/* New Whiteboard Modal */}
       {newBoardModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
           <form
@@ -1203,7 +1271,7 @@ export function WhiteboardPage() {
             className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">Create Personal Whiteboard</h3>
+              <h3 className="text-sm font-semibold text-slate-900">Create New Whiteboard</h3>
               <button
                 type="button"
                 onClick={() => setNewBoardModalOpen(false)}
@@ -1212,6 +1280,35 @@ export function WhiteboardPage() {
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {canCreateTeamBoard && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewBoardKind('team')}
+                  className={cn(
+                    'py-2 px-3 rounded-lg border text-xs font-medium',
+                    newBoardKind === 'team'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  )}
+                >
+                  Public Team Board
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewBoardKind('personal')}
+                  className={cn(
+                    'py-2 px-3 rounded-lg border text-xs font-medium',
+                    newBoardKind === 'personal'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  )}
+                >
+                  Personal Board
+                </button>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1224,21 +1321,23 @@ export function WhiteboardPage() {
                 maxLength={80}
                 value={newBoardTitle}
                 onChange={(e) => setNewBoardTitle(e.target.value)}
-                placeholder="e.g. Teacher Portal Layout Draft"
+                placeholder="e.g. Teacher Portal Wireframes"
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                 autoFocus
               />
             </div>
 
-            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={newBoardAllowEdit}
-                onChange={(e) => setNewBoardAllowEdit(e.target.checked)}
-                className="rounded border-slate-300"
-              />
-              <span>Allow other team members to edit drawings</span>
-            </label>
+            {newBoardKind === 'personal' && (
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newBoardAllowEdit}
+                  onChange={(e) => setNewBoardAllowEdit(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>Allow other team members to edit drawings</span>
+              </label>
+            )}
 
             <div className="flex justify-end gap-2 pt-1">
               <button
