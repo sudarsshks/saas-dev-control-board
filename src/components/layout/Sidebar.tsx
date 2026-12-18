@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Kanban,
-  Layers,
   LayoutDashboard,
   ListTodo,
   PenTool,
@@ -45,13 +44,17 @@ export function Sidebar({
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
       <div className="h-14 px-3 flex items-center justify-between border-b border-slate-100 shrink-0">
         <div className="flex items-center gap-2.5 overflow-hidden">
-          <div className="h-8 w-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-            <Layers className="h-4 w-4" />
+          <div className="h-8 w-8 rounded-lg bg-slate-900 flex items-center justify-center shrink-0 p-1.5">
+            <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden="true">
+              <polygon points="32,6 47,32 17,32" fill="#facc15" />
+              <polygon points="17,32 32,58 2,58" fill="#facc15" />
+              <polygon points="47,32 62,58 32,58" fill="#facc15" />
+            </svg>
           </div>
           {!collapsed && (
             <div className="truncate">
               <div className="text-sm font-semibold text-slate-900 truncate">
-                Control Board
+                Whitespace
               </div>
               <div className="text-[11px] text-slate-400 truncate">SaaS Dev Workspace</div>
             </div>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertCircle, ArrowRight, CheckCircle2, Layers, Mail, ShieldCheck, User } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, Mail, ShieldCheck, User } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 
 export function WelcomeScreen() {
@@ -70,11 +70,15 @@ export function WelcomeScreen() {
     <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
       <div className="max-w-md w-full">
         <div className="flex items-center justify-center gap-2.5 mb-6">
-          <div className="h-9 w-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shadow-sm">
-            <Layers className="h-5 w-5" />
+          <div className="h-9 w-9 rounded-lg bg-slate-900 flex items-center justify-center shadow-sm p-1.5">
+            <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden="true">
+              <polygon points="32,6 47,32 17,32" fill="#facc15" />
+              <polygon points="17,32 32,58 2,58" fill="#facc15" />
+              <polygon points="47,32 62,58 32,58" fill="#facc15" />
+            </svg>
           </div>
           <span className="text-lg font-semibold tracking-tight text-slate-900">
-            SaaS Development Control Board
+            Whitespace
           </span>
         </div>
 
