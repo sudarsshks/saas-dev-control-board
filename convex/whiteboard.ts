@@ -576,6 +576,7 @@ export const updateElement = mutation({
     y: v.optional(v.number()),
     width: v.optional(v.number()),
     height: v.optional(v.number()),
+    color: v.optional(v.string()),
     text: v.optional(v.string()),
     points: v.optional(v.array(v.object({ x: v.number(), y: v.number() }))),
   },
@@ -595,6 +596,7 @@ export const updateElement = mutation({
       ...(args.y !== undefined ? { y: args.y } : {}),
       ...(args.width !== undefined ? { width: args.width } : {}),
       ...(args.height !== undefined ? { height: args.height } : {}),
+      ...(args.color !== undefined ? { color: args.color } : {}),
       ...(args.text !== undefined ? { text: args.text } : {}),
       ...(args.points !== undefined ? { points: args.points } : {}),
     });

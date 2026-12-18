@@ -268,6 +268,7 @@ export function WhiteboardPage() {
   const [strokeWidth, setStrokeWidth] = useState<number>(3);
   const [eraserSize, setEraserSize] = useState<number>(24);
   const [highlighterSize, setHighlighterSize] = useState<number>(24);
+  const [textFontSize, setTextFontSize] = useState<number>(20);
   const [zoom, setZoom] = useState<number>(0.85);
   const [expandedView, setExpandedView] = useState<boolean>(false);
   const [drawing, setDrawing] = useState(false);
@@ -709,7 +710,7 @@ export function WhiteboardPage() {
     if (tool === 'text') {
       e.preventDefault();
       inlineOpenedAtRef.current = Date.now();
-      setInlineText({ x: pt.x, y: pt.y + 18, value: '', fontSize: 18 });
+      setInlineText({ x: pt.x, y: pt.y + textFontSize, value: '', fontSize: textFontSize });
       return;
     }
 
@@ -1770,19 +1771,49 @@ export function WhiteboardPage() {
               </span>
 
               <div className="flex items-center gap-1.5">
-                {COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setColor(c)}
-                    className={cn(
-                      'h-5 w-5 rounded-full border transition-transform',
-                      color === c ? 'ring-2 ring-slate-900 ring-offset-1 scale-110' : 'border-slate-300'
-                    )}
-                    style={{ backgroundColor: c }}
-                    aria-label={`Select color ${c}`}
-                  />
-                ))}
+                {COLORS.map((c) => {
+                  const selectedEl =
+                    tool === 'select' && selectedElementId
+                      ? renderedElements.find((el) => el.id === selectedElementId)
+                      : undefined;
+                  const activeColor = selectedEl ? selectedEl.color : color;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={async () => {
+                        setColor(c);
+                        if (selectedEl && sessionToken && canDrawOnActiveBoard) {
+                          setOptimisticUpdates((prev) => ({
+                            ...prev,
+                            [selectedEl.id]: { color: c },
+                          }));
+                          try {
+                            await mUpdateElement({
+                              sessionToken,
+                              elementId: selectedEl.id,
+                              color: c,
+                            });
+                          } finally {
+                            setOptimisticUpdates((prev) => {
+                              const next = { ...prev };
+                              delete next[selectedEl.id];
+                              return next;
+                            });
+                          }
+                        }
+                      }}
+                      className={cn(
+                        'h-5 w-5 rounded-full border transition-transform',
+                        activeColor === c
+                          ? 'ring-2 ring-slate-900 ring-offset-1 scale-110'
+                          : 'border-slate-300'
+                      )}
+                      style={{ backgroundColor: c }}
+                      aria-label={`Select color ${c}`}
+                    />
+                  );
+                })}
               </div>
 
               {tool === 'eraser' ? (
@@ -1819,6 +1850,88 @@ export function WhiteboardPage() {
                     {highlighterSize}px
                   </span>
                 </div>
+              ) : tool === 'text' ||
+                (tool === 'select' &&
+                  selectedElementId &&
+                  renderedElements.find((el) => el.id === selectedElementId)?.type === 'text') ? (
+                (() => {
+                  const selectedTextEl =
+                    tool === 'select' && selectedElementId
+                      ? renderedElements.find((el) => el.id === selectedElementId)
+                      : undefined;
+                  const currentSize = selectedTextEl
+                    ? selectedTextEl.height >= 12
+                      ? selectedTextEl.height
+                      : 18
+                    : textFontSize;
+
+                  const applyTextSize = async (nextSize: number) => {
+                    const clamped = Math.max(12, Math.min(96, nextSize));
+                    setTextFontSize(clamped);
+                    if (inlineText) {
+                      setInlineText((prev) => (prev ? { ...prev, fontSize: clamped } : null));
+                    }
+                    if (selectedTextEl && sessionToken && canDrawOnActiveBoard) {
+                      const nextW = Math.max(
+                        60,
+                        Math.round((selectedTextEl.text?.length ?? 1) * clamped * 0.6)
+                      );
+                      setOptimisticUpdates((prev) => ({
+                        ...prev,
+                        [selectedTextEl.id]: { height: clamped, width: nextW },
+                      }));
+                      try {
+                        await mUpdateElement({
+                          sessionToken,
+                          elementId: selectedTextEl.id,
+                          height: clamped,
+                          width: nextW,
+                        });
+                      } finally {
+                        setOptimisticUpdates((prev) => {
+                          const next = { ...prev };
+                          delete next[selectedTextEl.id];
+                          return next;
+                        });
+                      }
+                    }
+                  };
+
+                  return (
+                    <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-md px-2 py-1">
+                      <span className="text-[11px] font-medium text-slate-600">Text:</span>
+                      <button
+                        type="button"
+                        onClick={() => applyTextSize(currentSize - 4)}
+                        className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                        title="Decrease text size"
+                      >
+                        A-
+                      </button>
+                      <input
+                        type="range"
+                        aria-label="Text size"
+                        min={12}
+                        max={72}
+                        step={2}
+                        value={currentSize}
+                        onChange={(e) => applyTextSize(Number(e.target.value))}
+                        className="w-20 accent-slate-900 cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => applyTextSize(currentSize + 4)}
+                        className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                        title="Increase text size"
+                      >
+                        A+
+                      </button>
+                      <span className="text-[11px] font-mono text-slate-700 w-8 text-right">
+                        {currentSize}px
+                      </span>
+                    </div>
+                  );
+                })()
               ) : (
                 <select
                   aria-label="Stroke width"
