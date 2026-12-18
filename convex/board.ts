@@ -1,4 +1,4 @@
-import { mutation, query, type QueryCtx } from './_generated/server';
+import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import {
@@ -58,6 +58,46 @@ function mapActivityLog(l: Doc<'activityLogs'>) {
     new_value: l.newValue ?? null,
     created_at: new Date(l.createdAt).toISOString(),
   };
+}
+
+export async function notifyMentions(
+  ctx: MutationCtx,
+  caller: Doc<'profiles'>,
+  text: string,
+  notifTitle: string,
+  contextLabel: string,
+  issueId?: Id<'issues'>
+) {
+  if (!text.includes('@')) return;
+  const lower = text.toLowerCase();
+  const tokenMatches = Array.from(lower.matchAll(/@([a-z0-9_-]+)/g)).map((m) => m[1]);
+  const allProfiles = await ctx.db.query('profiles').collect();
+  const now = Date.now();
+  const notified = new Set<string>();
+
+  for (const p of allProfiles) {
+    if (!p.isActive || p._id === caller._id || notified.has(p._id)) continue;
+    const fullNameLower = p.username.trim().toLowerCase();
+    const compactHandle = fullNameLower.replace(/\s+/g, '');
+    const firstName = fullNameLower.split(/\s+/)[0] ?? '';
+
+    const matched =
+      lower.includes(`@${fullNameLower}`) ||
+      (compactHandle.length >= 2 && tokenMatches.includes(compactHandle)) ||
+      (firstName.length >= 2 && tokenMatches.includes(firstName));
+
+    if (matched) {
+      notified.add(p._id);
+      await ctx.db.insert('notifications', {
+        userId: p._id,
+        title: notifTitle,
+        message: `${caller.username} mentioned you in ${contextLabel}`,
+        ...(issueId ? { issueId } : {}),
+        isRead: false,
+        createdAt: now,
+      });
+    }
+  }
 }
 
 export const getBoardData = query({
@@ -212,6 +252,11 @@ export const createIssue = mutation({
       }
     }
 
+    // Notify @mentions in issue description
+    if (args.description?.trim()) {
+      await notifyMentions(ctx, caller, args.description, 'Mentioned in issue', `"${title}"`, issueId);
+    }
+
     const created = await ctx.db.get(issueId);
     return mapIssue(created!);
   },
@@ -354,6 +399,17 @@ export const updateIssue = mutation({
         newValue: nextTitle,
         createdAt: now,
       });
+
+      if (args.description !== undefined && args.description.trim() !== existing.description) {
+        await notifyMentions(
+          ctx,
+          caller,
+          args.description,
+          'Mentioned in issue notes',
+          `"${nextTitle}"`,
+          existing._id
+        );
+      }
     }
 
     const updated = await ctx.db.get(existing._id);
@@ -486,33 +542,7 @@ export const addComment = mutation({
     });
 
     // Notify @mentioned team members
-    const mentionMatches = Array.from(trimmed.matchAll(/@([a-zA-Z0-9_-]+)/g)).map((m) =>
-      m[1].toLowerCase()
-    );
-    if (mentionMatches.length > 0) {
-      const allProfiles = await ctx.db.query('profiles').collect();
-      const notified = new Set<string>();
-      for (const p of allProfiles) {
-        const handle = p.username.trim().toLowerCase().replace(/\s+/g, '');
-        if (
-          p.isActive &&
-          p._id !== caller._id &&
-          !notified.has(p._id) &&
-          (mentionMatches.includes(p.username.trim().toLowerCase()) ||
-            mentionMatches.includes(handle))
-        ) {
-          notified.add(p._id);
-          await ctx.db.insert('notifications', {
-            userId: p._id,
-            title: 'Mentioned in comment',
-            message: `${caller.username} mentioned you on "${issue.title}"`,
-            issueId,
-            isRead: false,
-            createdAt: now,
-          });
-        }
-      }
-    }
+    await notifyMentions(ctx, caller, trimmed, 'Mentioned in comment', `"${issue.title}"`, issueId);
 
     return {
       id,

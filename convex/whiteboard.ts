@@ -3,6 +3,7 @@ import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import { paperTypeValidator } from './schema';
 import { requireSessionProfile } from './auth';
+import { notifyMentions } from './board';
 
 async function assertBoardDrawPermission(
   ctx: QueryCtx | MutationCtx,
@@ -697,7 +698,7 @@ export const addPin = mutation({
     if (!title) throw new Error('Pin title is required.');
 
     const now = Date.now();
-    return await ctx.db.insert('whiteboardPins', {
+    const pinId = await ctx.db.insert('whiteboardPins', {
       boardId: args.boardId,
       pageId: args.pageId,
       x: args.x,
@@ -710,6 +711,18 @@ export const addPin = mutation({
       createdAt: now,
       updatedAt: now,
     });
+
+    if (args.note.trim()) {
+      await notifyMentions(
+        ctx,
+        caller,
+        args.note,
+        'Mentioned in whiteboard pin',
+        `whiteboard pin "${title}"`
+      );
+    }
+
+    return pinId;
   },
 });
 
@@ -751,6 +764,16 @@ export const updatePin = mutation({
       ...(args.color !== undefined ? { color: args.color } : {}),
       updatedAt: Date.now(),
     });
+
+    if (args.note !== undefined && args.note.trim() !== pin.note) {
+      await notifyMentions(
+        ctx,
+        caller,
+        args.note,
+        'Mentioned in whiteboard pin',
+        `whiteboard pin "${args.title?.trim() ?? pin.title}"`
+      );
+    }
   },
 });
 

@@ -37,6 +37,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useBoard } from '@/contexts/BoardContext';
 import { ALL_CATEGORIES, ALL_PRIORITIES, CATEGORY_META, PRIORITY_META } from '@/lib/constants';
 import { cn, formatRelativeTime } from '@/lib/utils';
+import { MentionTextarea } from '@/components/ui/MentionTextarea';
 import type { IssueCategory, IssuePriority } from '@/types/database';
 
 type Tool =
@@ -186,7 +187,7 @@ const MAX_ZOOM = 2.5;
 
 export function WhiteboardPage() {
   const { sessionToken, profile } = useAuth();
-  const { createIssue } = useBoard();
+  const { createIssue, profiles } = useBoard();
   const convex = useConvex();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
@@ -2747,12 +2748,13 @@ export function WhiteboardPage() {
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
               autoFocus
             />
-            <textarea
+            <MentionTextarea
               rows={3}
               value={pinNote}
-              onChange={(e) => setPinNote(e.target.value)}
-              placeholder="Design notes or feedback for collaborators..."
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+              onChange={setPinNote}
+              profiles={profiles}
+              dropdownPosition="bottom"
+              placeholder="Design notes or @mention a teammate..."
             />
             <div className="flex items-center gap-2">
               {(['amber', 'red', 'blue', 'emerald'] as PinColor[]).map((c) => (

@@ -37,6 +37,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { useBoard } from '@/contexts/BoardContext';
 import { CategoryBadge, PriorityBadge, StatusBadge } from '@/components/ui/Badges';
+import { MentionTextarea } from '@/components/ui/MentionTextarea';
 import type {
   Issue,
   IssueAttachment,
@@ -243,12 +244,13 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
                 onChange={(e) => setTitleDraft(e.target.value)}
                 className="w-full px-3 py-2 text-base font-semibold border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10"
               />
-              <textarea
+              <MentionTextarea
                 rows={4}
                 value={descDraft}
-                onChange={(e) => setDescDraft(e.target.value)}
-                placeholder="Add description..."
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+                onChange={setDescDraft}
+                profiles={profiles}
+                dropdownPosition="bottom"
+                placeholder="Add description (type @ to mention a teammate)..."
               />
               <div className="flex items-center gap-2">
                 <button
@@ -522,10 +524,12 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
 
             {!issue.deleted_at && (
               <form onSubmit={handleAddComment} className="flex items-end gap-2">
-                <textarea
+                <MentionTextarea
                   rows={2}
                   value={newComment}
-                  onChange={(e) => setNewComment(e.target.value)}
+                  onChange={setNewComment}
+                  profiles={profiles}
+                  dropdownPosition="top"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
@@ -545,8 +549,8 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
                       await handleUploadFileList(imageFiles);
                     }
                   }}
-                  placeholder="Write or paste a comment, logs, or screenshot (Ctrl+V)..."
-                  className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10 resize-y"
+                  placeholder="Write or paste a comment, @mention someone, or paste screenshot (Ctrl+V)..."
+                  className="resize-y"
                 />
                 <button
                   type="submit"

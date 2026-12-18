@@ -10,6 +10,7 @@ import {
 } from '@/lib/constants';
 import { validateAttachmentFile } from '@/lib/utils';
 import { useBoard } from '@/contexts/BoardContext';
+import { MentionTextarea } from '@/components/ui/MentionTextarea';
 import type { IssueCategory, IssuePriority, IssueStatus } from '@/types/database';
 
 interface CreateIssueModalProps {
@@ -141,13 +142,14 @@ export function CreateIssueModal({
             >
               Description (optional)
             </label>
-            <textarea
+            <MentionTextarea
               id="issue-description"
               rows={3}
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Steps to reproduce, expected behavior, or improvement notes..."
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+              onChange={setDescription}
+              profiles={profiles}
+              dropdownPosition="bottom"
+              placeholder="Steps to reproduce, notes, or @mention a teammate..."
             />
           </div>
 
