@@ -161,6 +161,7 @@ export function WhiteboardPage() {
   const [tool, setTool] = useState<Tool>('pen');
   const [color, setColor] = useState<string>('#0f172a');
   const [strokeWidth, setStrokeWidth] = useState<number>(3);
+  const [eraserSize, setEraserSize] = useState<number>(24);
   const [zoom, setZoom] = useState<number>(0.85);
   const [expandedView, setExpandedView] = useState<boolean>(false);
   const [drawing, setDrawing] = useState(false);
@@ -308,7 +309,7 @@ export function WhiteboardPage() {
           width: 0,
           height: 0,
           color,
-          strokeWidth: tool === 'eraser' ? strokeWidth * 6 : strokeWidth,
+          strokeWidth: tool === 'eraser' ? eraserSize : strokeWidth,
           text: '',
         });
       } else if (
@@ -551,7 +552,7 @@ export function WhiteboardPage() {
         width: 0,
         height: 0,
         color,
-        strokeWidth: currentTool === 'eraser' ? strokeWidth * 6 : strokeWidth,
+        strokeWidth: currentTool === 'eraser' ? eraserSize : strokeWidth,
         text: '',
         createdBy: profile?.id ?? '',
         createdByName: profile?.username ?? '',
@@ -985,16 +986,35 @@ export function WhiteboardPage() {
                 ))}
               </div>
 
-              <select
-                aria-label="Stroke width"
-                value={strokeWidth}
-                onChange={(e) => setStrokeWidth(Number(e.target.value))}
-                className="px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-md"
-              >
-                <option value={2}>Thin</option>
-                <option value={3}>Medium</option>
-                <option value={6}>Thick</option>
-              </select>
+              {tool === 'eraser' ? (
+                <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-md px-2 py-1">
+                  <span className="text-[11px] font-medium text-slate-600">Eraser:</span>
+                  <input
+                    type="range"
+                    aria-label="Eraser size"
+                    min={8}
+                    max={80}
+                    step={4}
+                    value={eraserSize}
+                    onChange={(e) => setEraserSize(Number(e.target.value))}
+                    className="w-20 accent-slate-900 cursor-pointer"
+                  />
+                  <span className="text-[11px] font-mono text-slate-700 w-8 text-right">
+                    {eraserSize}px
+                  </span>
+                </div>
+              ) : (
+                <select
+                  aria-label="Stroke width"
+                  value={strokeWidth}
+                  onChange={(e) => setStrokeWidth(Number(e.target.value))}
+                  className="px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-md"
+                >
+                  <option value={2}>Thin</option>
+                  <option value={3}>Medium</option>
+                  <option value={6}>Thick</option>
+                </select>
+              )}
 
               {/* Zoom In / Out / Reset & Expand */}
               <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
