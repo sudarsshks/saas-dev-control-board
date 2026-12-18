@@ -135,7 +135,8 @@ export default defineSchema({
       v.literal('rect'),
       v.literal('circle'),
       v.literal('arrow'),
-      v.literal('text')
+      v.literal('text'),
+      v.literal('image')
     ),
     points: v.optional(v.array(v.object({ x: v.number(), y: v.number() }))),
     x: v.number(),
@@ -145,6 +146,7 @@ export default defineSchema({
     color: v.string(),
     strokeWidth: v.number(),
     text: v.optional(v.string()),
+    storageId: v.optional(v.id('_storage')),
     createdBy: v.id('profiles'),
     createdByName: v.string(),
     createdAt: v.number(),

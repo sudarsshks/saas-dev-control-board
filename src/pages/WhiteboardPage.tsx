@@ -6,6 +6,7 @@ import {
   Circle,
   Download,
   Eraser,
+  ImagePlus,
   ListPlus,
   Lock,
   MapPin,
@@ -53,7 +54,7 @@ interface WhiteboardBoard {
 
 interface WhiteboardElement {
   id: string;
-  type: 'pen' | 'rect' | 'circle' | 'arrow' | 'text';
+  type: 'pen' | 'rect' | 'circle' | 'arrow' | 'text' | 'image';
   points: Point[];
   x: number;
   y: number;
@@ -62,6 +63,7 @@ interface WhiteboardElement {
   color: string;
   strokeWidth: number;
   text: string;
+  imageUrl?: string | null;
   createdBy: string;
   createdByName: string;
   createdAt: number;
@@ -105,6 +107,9 @@ export function WhiteboardPage() {
   const { createIssue } = useBoard();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastCursorSentRef = useRef<number>(0);
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const [imageTick, setImageTick] = useState(0);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const [activeTab, setActiveTab] = useState<BoardTab>('team');
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
@@ -158,6 +163,7 @@ export function WhiteboardPage() {
   const mUpdatePin = useMutation(anyApi.whiteboard.updatePin);
   const mDeletePin = useMutation(anyApi.whiteboard.deletePin);
   const mUpdateCursor = useMutation(anyApi.whiteboard.updateCursor);
+  const mGenerateUploadUrl = useMutation(anyApi.board.generateUploadUrl);
 
   const [tool, setTool] = useState<Tool>('pen');
   const [color, setColor] = useState<string>('#0f172a');
@@ -249,6 +255,21 @@ export function WhiteboardPage() {
       } else if (el.type === 'text' && el.text) {
         ctx.font = '600 16px Inter, system-ui, sans-serif';
         ctx.fillText(el.text, el.x, el.y);
+      } else if (el.type === 'image' && el.imageUrl) {
+        let img = imageCacheRef.current.get(el.imageUrl);
+        if (!img) {
+          img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => setImageTick((t) => t + 1);
+          img.src = el.imageUrl;
+          imageCacheRef.current.set(el.imageUrl, img);
+        }
+        if (img.complete && img.naturalWidth > 0) {
+          ctx.drawImage(img, el.x, el.y, el.width, el.height);
+          ctx.strokeStyle = '#cbd5e1';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(el.x, el.y, el.width, el.height);
+        }
       }
 
       ctx.restore();
@@ -298,7 +319,7 @@ export function WhiteboardPage() {
         });
       }
     }
-  }, [elements, drawing, tool, draftPoints, draftStart, draftEnd, color, strokeWidth, drawElement]);
+  }, [elements, drawing, tool, draftPoints, draftStart, draftEnd, color, strokeWidth, drawElement, imageTick]);
 
   const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>): Point => {
     const canvas = canvasRef.current!;
@@ -445,6 +466,79 @@ export function WhiteboardPage() {
     link.download = `whitespace-${activeBoard?.title ?? 'team-board'}.png`.replace(/\s+/g, '-').toLowerCase();
     link.href = exportCanvas.toDataURL('image/png');
     link.click();
+  };
+
+  const handleImportImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !sessionToken) return;
+
+    if (!canDrawOnActiveBoard) {
+      setErrorMsg('This personal board is View-Only.');
+      return;
+    }
+
+    if (!file.type.startsWith('image/')) {
+      setErrorMsg('Please select a valid image file (PNG, JPG, WEBP, GIF).');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setErrorMsg('Image must be under 10 MB.');
+      return;
+    }
+
+    setUploadingImage(true);
+    setErrorMsg(null);
+
+    try {
+      // Measure natural dimensions
+      const objectUrl = URL.createObjectURL(file);
+      const dims = await new Promise<{ w: number; h: number }>((resolve, reject) => {
+        const probe = new Image();
+        probe.onload = () => {
+          const maxW = 560;
+          const scale = probe.naturalWidth > maxW ? maxW / probe.naturalWidth : 1;
+          resolve({
+            w: Math.max(80, Math.round(probe.naturalWidth * scale)),
+            h: Math.max(60, Math.round(probe.naturalHeight * scale)),
+          });
+          URL.revokeObjectURL(objectUrl);
+        };
+        probe.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error('Could not read image dimensions.'));
+        };
+        probe.src = objectUrl;
+      });
+
+      const postUrl = (await mGenerateUploadUrl({ sessionToken })) as string;
+      const uploadRes = await fetch(postUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type },
+        body: file,
+      });
+      if (!uploadRes.ok) throw new Error('Failed to upload image.');
+      const { storageId } = (await uploadRes.json()) as { storageId: string };
+
+      const offset = (elements.filter((el) => el.type === 'image').length % 5) * 40;
+      const id = (await mAddElement({
+        sessionToken,
+        ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        type: 'image',
+        x: 120 + offset,
+        y: 100 + offset,
+        width: dims.w,
+        height: dims.h,
+        color,
+        strokeWidth,
+        storageId,
+      })) as string;
+      setUndoStack((prev) => [...prev.slice(-29), id]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to import image');
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handlePointerUp = async () => {
@@ -857,6 +951,26 @@ export function WhiteboardPage() {
                 <Download className="h-3.5 w-3.5" />
                 <span className="hidden md:inline">Export PNG</span>
               </button>
+
+              <label
+                className={cn(
+                  'inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer',
+                  (!canDrawOnActiveBoard || uploadingImage) && 'opacity-40 pointer-events-none'
+                )}
+                title="Import image onto whiteboard"
+              >
+                <ImagePlus className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">
+                  {uploadingImage ? 'Importing...' : 'Import Image'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={handleImportImage}
+                  disabled={!canDrawOnActiveBoard || uploadingImage}
+                  className="hidden"
+                />
+              </label>
 
               <button
                 type="button"

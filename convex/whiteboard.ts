@@ -101,6 +101,9 @@ export const deletePersonalBoard = mutation({
       .withIndex('by_boardId', (q) => q.eq('boardId', boardId))
       .collect();
     for (const el of elements) {
+      if (el.storageId) {
+        await ctx.storage.delete(el.storageId);
+      }
       await ctx.db.delete(el._id);
     }
 
@@ -159,10 +162,10 @@ export const getWhiteboard = query({
         .collect()
     ).filter((c) => now - c.updatedAt < 8000);
 
-    return {
-      elements: elements
+    const resolvedElements = await Promise.all(
+      elements
         .sort((a, b) => a.createdAt - b.createdAt)
-        .map((el) => ({
+        .map(async (el) => ({
           id: el._id,
           boardId: el.boardId ?? null,
           type: el.type,
@@ -174,10 +177,15 @@ export const getWhiteboard = query({
           color: el.color,
           strokeWidth: el.strokeWidth,
           text: el.text ?? '',
+          imageUrl: el.storageId ? await ctx.storage.getUrl(el.storageId) : null,
           createdBy: el.createdBy,
           createdByName: el.createdByName,
           createdAt: el.createdAt,
-        })),
+        }))
+    );
+
+    return {
+      elements: resolvedElements,
       pins: pins
         .sort((a, b) => a.createdAt - b.createdAt)
         .map((pin) => ({
@@ -249,7 +257,8 @@ export const addElement = mutation({
       v.literal('rect'),
       v.literal('circle'),
       v.literal('arrow'),
-      v.literal('text')
+      v.literal('text'),
+      v.literal('image')
     ),
     points: v.optional(v.array(v.object({ x: v.number(), y: v.number() }))),
     x: v.number(),
@@ -259,6 +268,7 @@ export const addElement = mutation({
     color: v.string(),
     strokeWidth: v.number(),
     text: v.optional(v.string()),
+    storageId: v.optional(v.id('_storage')),
   },
   handler: async (ctx, args) => {
     const caller = await requireSessionProfile(ctx, args.sessionToken);
@@ -280,6 +290,7 @@ export const addElement = mutation({
       color: args.color,
       strokeWidth: args.strokeWidth,
       text: args.text,
+      storageId: args.storageId,
       createdBy: caller._id,
       createdByName: caller.username,
       createdAt: now,
@@ -306,6 +317,9 @@ export const deleteElement = mutation({
 
     if (!canDelete) {
       throw new Error('You do not have permission to erase this element.');
+    }
+    if (el.storageId) {
+      await ctx.storage.delete(el.storageId);
     }
     await ctx.db.delete(elementId);
   },
