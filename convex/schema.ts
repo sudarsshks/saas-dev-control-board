@@ -93,6 +93,7 @@ export default defineSchema({
   comments: defineTable({
     issueId: v.id('issues'),
     userId: v.id('profiles'),
+    parentId: v.optional(v.id('comments')),
     comment: v.string(),
     createdAt: v.number(),
   }).index('by_issueId', ['issueId']),

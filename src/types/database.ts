@@ -67,6 +67,7 @@ export interface IssueComment {
   id: string;
   issue_id: string;
   user_id: string;
+  parent_id?: string | null;
   comment: string;
   created_at: string;
 }

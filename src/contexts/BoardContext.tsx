@@ -63,7 +63,7 @@ interface BoardContextValue {
   softDeleteIssue: (id: string) => Promise<void>;
   restoreIssue: (id: string) => Promise<void>;
   fetchComments: (issueId: string) => Promise<IssueComment[]>;
-  addComment: (issueId: string, comment: string) => Promise<IssueComment>;
+  addComment: (issueId: string, comment: string, parentId?: string) => Promise<IssueComment>;
   fetchAttachments: (issueId: string) => Promise<IssueAttachment[]>;
   uploadAttachment: (issueId: string, file: File) => Promise<IssueAttachment>;
   removeAttachment: (attachment: IssueAttachment) => Promise<void>;
@@ -230,9 +230,14 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
   );
 
   const addComment = useCallback(
-    async (issueId: string, comment: string): Promise<IssueComment> => {
+    async (issueId: string, comment: string, parentId?: string): Promise<IssueComment> => {
       if (!sessionToken) throw new Error('Not authenticated');
-      return (await mAddComment({ sessionToken, issueId, comment })) as IssueComment;
+      return (await mAddComment({
+        sessionToken,
+        issueId,
+        comment,
+        ...(parentId ? { parentId } : {}),
+      })) as IssueComment;
     },
     [mAddComment, sessionToken]
   );

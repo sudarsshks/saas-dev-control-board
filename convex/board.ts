@@ -501,6 +501,7 @@ export const getIssueDetails = query({
         id: c._id,
         issue_id: c.issueId,
         user_id: c.userId,
+        parent_id: c.parentId ?? null,
         comment: c.comment,
         created_at: new Date(c.createdAt).toISOString(),
       })),
@@ -514,8 +515,9 @@ export const addComment = mutation({
     sessionToken: v.string(),
     issueId: v.id('issues'),
     comment: v.string(),
+    parentId: v.optional(v.id('comments')),
   },
-  handler: async (ctx, { sessionToken, issueId, comment }) => {
+  handler: async (ctx, { sessionToken, issueId, comment, parentId }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
     const trimmed = comment.trim();
     if (!trimmed) throw new Error('Comment cannot be empty.');
@@ -527,6 +529,7 @@ export const addComment = mutation({
     const id = await ctx.db.insert('comments', {
       issueId,
       userId: caller._id,
+      ...(parentId ? { parentId } : {}),
       comment: trimmed,
       createdAt: now,
     });
@@ -541,6 +544,21 @@ export const addComment = mutation({
       createdAt: now,
     });
 
+    // Notify parent comment author on reply
+    if (parentId) {
+      const parentComment = await ctx.db.get(parentId);
+      if (parentComment && parentComment.userId !== caller._id) {
+        await ctx.db.insert('notifications', {
+          userId: parentComment.userId,
+          title: 'Reply to your comment',
+          message: `${caller.username} replied to your comment on "${issue.title}"`,
+          issueId,
+          isRead: false,
+          createdAt: now,
+        });
+      }
+    }
+
     // Notify @mentioned team members
     await notifyMentions(ctx, caller, trimmed, 'Mentioned in comment', `"${issue.title}"`, issueId);
 
@@ -548,6 +566,7 @@ export const addComment = mutation({
       id,
       issue_id: issueId,
       user_id: caller._id,
+      parent_id: parentId ?? null,
       comment: trimmed,
       created_at: new Date(now).toISOString(),
     };

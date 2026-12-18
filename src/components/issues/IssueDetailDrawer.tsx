@@ -6,6 +6,7 @@ import {
   History,
   MessageSquare,
   Paperclip,
+  Reply,
   RotateCcw,
   Send,
   Trash2,
@@ -79,6 +80,11 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
   const [descDraft, setDescDraft] = useState('');
   const [comments, setComments] = useState<IssueComment[]>([]);
   const [newComment, setNewComment] = useState('');
+  const [replyingTo, setReplyingTo] = useState<{
+    id: string;
+    username: string;
+    snippet: string;
+  } | null>(null);
   const [attachments, setAttachments] = useState<IssueAttachment[]>([]);
   const [signedUrls, setSignedUrls] = useState<Record<string, string>>({});
   const [uploading, setUploading] = useState(false);
@@ -91,6 +97,7 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
     setDescDraft(issue.description);
     setEditing(false);
     setConfirmDelete(false);
+    setReplyingTo(null);
     setActionError(null);
 
     let active = true;
@@ -155,9 +162,10 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
     if (!newComment.trim()) return;
     setActionError(null);
     try {
-      const created = await addComment(issue.id, newComment);
+      const created = await addComment(issue.id, newComment, replyingTo?.id);
       setComments((prev) => [created, ...prev]);
       setNewComment('');
+      setReplyingTo(null);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to post comment');
     }
@@ -485,6 +493,12 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
             <div className="space-y-2.5">
               {comments.map((c, idx) => {
                 const author = getProfileById(c.user_id);
+                const parentComment = c.parent_id
+                  ? comments.find((p) => p.id === c.parent_id)
+                  : undefined;
+                const parentAuthor = parentComment
+                  ? getProfileById(parentComment.user_id)
+                  : undefined;
                 const isLatest = idx === 0;
                 return (
                   <div
@@ -507,10 +521,38 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
                           </span>
                         )}
                       </div>
-                      <span className="text-[11px] text-slate-400">
-                        {formatRelativeTime(c.created_at)}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {!issue.deleted_at && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReplyingTo({
+                                id: c.id,
+                                username: author?.username ?? 'Team Member',
+                                snippet: c.comment.slice(0, 70),
+                              })
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-900"
+                          >
+                            <Reply className="h-3 w-3" />
+                            <span>Reply</span>
+                          </button>
+                        )}
+                        <span className="text-[11px] text-slate-400">
+                          {formatRelativeTime(c.created_at)}
+                        </span>
+                      </div>
                     </div>
+
+                    {parentComment && (
+                      <div className="mb-1.5 pl-2.5 border-l-2 border-slate-300 text-[11px] text-slate-500 line-clamp-1">
+                        <strong className="text-slate-700">
+                          {parentAuthor?.username ?? 'Team Member'}:
+                        </strong>{' '}
+                        {parentComment.comment}
+                      </div>
+                    )}
+
                     <p className="text-slate-700 text-xs sm:text-sm whitespace-pre-wrap">
                       {c.comment}
                     </p>
@@ -523,7 +565,23 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
             </div>
 
             {!issue.deleted_at && (
-              <form onSubmit={handleAddComment} className="flex items-end gap-2">
+              <div className="space-y-1.5">
+                {replyingTo && (
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs text-slate-600">
+                    <span className="truncate">
+                      Replying to <strong className="text-slate-900">{replyingTo.username}</strong>:{' '}
+                      <span className="italic">"{replyingTo.snippet}"</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReplyingTo(null)}
+                      className="text-slate-400 hover:text-slate-700 shrink-0"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+                <form onSubmit={handleAddComment} className="flex items-end gap-2">
                 <MentionTextarea
                   rows={2}
                   value={newComment}
@@ -561,6 +619,7 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
                   <span>{uploading ? 'Uploading...' : 'Post'}</span>
                 </button>
               </form>
+              </div>
             )}
           </section>
 
