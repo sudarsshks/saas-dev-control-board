@@ -316,6 +316,25 @@ export function WhiteboardPage() {
   const pins = data?.pins ?? [];
   const cursors = (data?.cursors ?? []).filter((c) => c.userId !== profile?.id);
 
+  // Reset local transient canvas state whenever switching boards or pages
+  useEffect(() => {
+    setPendingElements([]);
+    setOptimisticUpdates({});
+    setSelectedElementId(null);
+    setUndoStack([]);
+    setInlineText(null);
+    setConfirmClear(false);
+  }, [selectedTarget, selectedPageId]);
+
+  // Prune pending elements once the server query has synced them
+  useEffect(() => {
+    if (pendingElements.length === 0) return;
+    const serverIds = new Set(elements.map((e) => e.id));
+    if (pendingElements.some((p) => serverIds.has(p.id))) {
+      setPendingElements((prev) => prev.filter((p) => !serverIds.has(p.id)));
+    }
+  }, [elements, pendingElements]);
+
   // Combine server elements with optimistic updates & pending strokes
   const mergedServerElements = elements.map((el) =>
     optimisticUpdates[el.id] ? { ...el, ...optimisticUpdates[el.id] } : el
