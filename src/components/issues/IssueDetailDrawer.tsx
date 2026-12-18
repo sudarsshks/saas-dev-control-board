@@ -490,6 +490,64 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
               Comments ({comments.length})
             </h3>
 
+            {!issue.deleted_at && (
+              <div className="space-y-1.5">
+                {replyingTo && (
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs text-slate-600">
+                    <span className="truncate">
+                      Replying to <strong className="text-slate-900">{replyingTo.username}</strong>:{' '}
+                      <span className="italic">"{replyingTo.snippet}"</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReplyingTo(null)}
+                      className="text-slate-400 hover:text-slate-700 shrink-0"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+                <form onSubmit={handleAddComment} className="flex items-stretch gap-2">
+                  <MentionTextarea
+                    rows={2}
+                    value={newComment}
+                    onChange={setNewComment}
+                    profiles={profiles}
+                    dropdownPosition="bottom"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (newComment.trim()) {
+                          handleAddComment(e as unknown as React.FormEvent);
+                        }
+                      }
+                    }}
+                    onPaste={async (e) => {
+                      const items = Array.from(e.clipboardData?.items ?? []);
+                      const imageFiles = items
+                        .filter((it) => it.type.startsWith('image/'))
+                        .map((it) => it.getAsFile())
+                        .filter((f): f is File => Boolean(f));
+                      if (imageFiles.length > 0) {
+                        e.preventDefault();
+                        await handleUploadFileList(imageFiles);
+                      }
+                    }}
+                    placeholder="Write or paste a comment, @mention someone, or paste screenshot (Ctrl+V)..."
+                    className="resize-y block"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newComment.trim() || uploading}
+                    className="px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 shrink-0"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>{uploading ? 'Uploading...' : 'Post'}</span>
+                  </button>
+                </form>
+              </div>
+            )}
+
             <div className="space-y-2.5">
               {comments.map((c, idx) => {
                 const author = getProfileById(c.user_id);
@@ -563,64 +621,6 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
                 <p className="text-xs text-slate-400">No comments yet. Start the discussion.</p>
               )}
             </div>
-
-            {!issue.deleted_at && (
-              <div className="space-y-1.5">
-                {replyingTo && (
-                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs text-slate-600">
-                    <span className="truncate">
-                      Replying to <strong className="text-slate-900">{replyingTo.username}</strong>:{' '}
-                      <span className="italic">"{replyingTo.snippet}"</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setReplyingTo(null)}
-                      className="text-slate-400 hover:text-slate-700 shrink-0"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
-                <form onSubmit={handleAddComment} className="flex items-end gap-2">
-                <MentionTextarea
-                  rows={2}
-                  value={newComment}
-                  onChange={setNewComment}
-                  profiles={profiles}
-                  dropdownPosition="top"
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      if (newComment.trim()) {
-                        handleAddComment(e as unknown as React.FormEvent);
-                      }
-                    }
-                  }}
-                  onPaste={async (e) => {
-                    const items = Array.from(e.clipboardData?.items ?? []);
-                    const imageFiles = items
-                      .filter((it) => it.type.startsWith('image/'))
-                      .map((it) => it.getAsFile())
-                      .filter((f): f is File => Boolean(f));
-                    if (imageFiles.length > 0) {
-                      e.preventDefault();
-                      await handleUploadFileList(imageFiles);
-                    }
-                  }}
-                  placeholder="Write or paste a comment, @mention someone, or paste screenshot (Ctrl+V)..."
-                  className="resize-y"
-                />
-                <button
-                  type="submit"
-                  disabled={!newComment.trim() || uploading}
-                  className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>{uploading ? 'Uploading...' : 'Post'}</span>
-                </button>
-              </form>
-              </div>
-            )}
           </section>
 
           {/* Activity Timeline */}
