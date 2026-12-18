@@ -167,6 +167,7 @@ export function WhiteboardPage() {
   const [draftPoints, setDraftPoints] = useState<Point[]>([]);
   const [draftStart, setDraftStart] = useState<Point | null>(null);
   const [draftEnd, setDraftEnd] = useState<Point | null>(null);
+  const [pendingElements, setPendingElements] = useState<WhiteboardElement[]>([]);
 
   const [pendingPinPos, setPendingPinPos] = useState<Point | null>(null);
   const [pinTitle, setPinTitle] = useState('');
@@ -188,6 +189,12 @@ export function WhiteboardPage() {
   const elements = data?.elements ?? [];
   const pins = data?.pins ?? [];
   const cursors = (data?.cursors ?? []).filter((c) => c.userId !== profile?.id);
+
+  // Combine server elements with any in-flight optimistic strokes so there is zero flicker on pointer up
+  const visiblePending = pendingElements.filter(
+    (p) => !elements.some((e) => e.id === p.id)
+  );
+  const renderedElements = [...elements, ...visiblePending];
 
   const isBoardOwnerOrAdmin = Boolean(
     activeBoard && (activeBoard.ownerId === profile?.id || profile?.role === 'owner')
@@ -287,7 +294,7 @@ export function WhiteboardPage() {
     if (!ctx) return;
 
     ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-    for (const el of elements) {
+    for (const el of renderedElements) {
       drawElement(ctx, el);
     }
 
@@ -322,7 +329,7 @@ export function WhiteboardPage() {
         });
       }
     }
-  }, [elements, drawing, tool, draftPoints, draftStart, draftEnd, color, strokeWidth, drawElement, imageTick]);
+  }, [renderedElements, drawing, tool, draftPoints, draftStart, draftEnd, color, strokeWidth, drawElement, imageTick]);
 
   const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>): Point => {
     const canvas = canvasRef.current!;
@@ -518,53 +525,90 @@ export function WhiteboardPage() {
 
   const handlePointerUp = async () => {
     if (!drawing || !sessionToken) return;
+
+    const currentTool = tool;
+    const currentPoints = draftPoints;
+    const startPt = draftStart;
+    const endPt = draftEnd;
+
     setDrawing(false);
+    setDraftPoints([]);
+    setDraftStart(null);
+    setDraftEnd(null);
+
+    const tempId = `pending-${Date.now()}-${Math.random()}`;
+    let pendingEl: WhiteboardElement | null = null;
+
+    if ((currentTool === 'pen' || currentTool === 'eraser') && currentPoints.length > 0) {
+      const pointsToSave =
+        currentPoints.length === 1 ? [currentPoints[0], currentPoints[0]] : currentPoints;
+      pendingEl = {
+        id: tempId,
+        type: currentTool,
+        points: pointsToSave,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        color,
+        strokeWidth: currentTool === 'eraser' ? strokeWidth * 6 : strokeWidth,
+        text: '',
+        createdBy: profile?.id ?? '',
+        createdByName: profile?.username ?? '',
+        createdAt: Date.now(),
+      };
+    } else if (
+      (currentTool === 'rect' || currentTool === 'circle' || currentTool === 'arrow') &&
+      startPt &&
+      endPt
+    ) {
+      const w = endPt.x - startPt.x;
+      const h = endPt.y - startPt.y;
+      if (Math.abs(w) > 4 || Math.abs(h) > 4) {
+        pendingEl = {
+          id: tempId,
+          type: currentTool,
+          points: [],
+          x: startPt.x,
+          y: startPt.y,
+          width: w,
+          height: h,
+          color,
+          strokeWidth,
+          text: '',
+          createdBy: profile?.id ?? '',
+          createdByName: profile?.username ?? '',
+          createdAt: Date.now(),
+        };
+      }
+    }
+
+    if (!pendingEl) return;
+
+    setPendingElements((prev) => [...prev, pendingEl!]);
 
     try {
-      if ((tool === 'pen' || tool === 'eraser') && draftPoints.length > 0) {
-        const pointsToSave =
-          draftPoints.length === 1 ? [draftPoints[0], draftPoints[0]] : draftPoints;
-        const id = (await mAddElement({
-          sessionToken,
-          ...(queryBoardId ? { boardId: queryBoardId } : {}),
-          type: tool,
-          points: pointsToSave,
-          x: 0,
-          y: 0,
-          width: 0,
-          height: 0,
-          color,
-          strokeWidth: tool === 'eraser' ? strokeWidth * 6 : strokeWidth,
-        })) as string;
-        setUndoStack((prev) => [...prev.slice(-29), id]);
-      } else if (
-        (tool === 'rect' || tool === 'circle' || tool === 'arrow') &&
-        draftStart &&
-        draftEnd
-      ) {
-        const w = draftEnd.x - draftStart.x;
-        const h = draftEnd.y - draftStart.y;
-        if (Math.abs(w) > 4 || Math.abs(h) > 4) {
-          const id = (await mAddElement({
-            sessionToken,
-            ...(queryBoardId ? { boardId: queryBoardId } : {}),
-            type: tool,
-            x: draftStart.x,
-            y: draftStart.y,
-            width: w,
-            height: h,
-            color,
-            strokeWidth,
-          })) as string;
-          setUndoStack((prev) => [...prev.slice(-29), id]);
-        }
-      }
+      const savedId = (await mAddElement({
+        sessionToken,
+        ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        type: pendingEl.type,
+        ...(pendingEl.points.length > 0 ? { points: pendingEl.points } : {}),
+        x: pendingEl.x,
+        y: pendingEl.y,
+        width: pendingEl.width,
+        height: pendingEl.height,
+        color: pendingEl.color,
+        strokeWidth: pendingEl.strokeWidth,
+      })) as string;
+
+      // Swap tempId to real savedId so visiblePending deduplicates seamlessly with server elements
+      setPendingElements((prev) =>
+        prev.map((item) => (item.id === tempId ? { ...item, id: savedId } : item))
+      );
+      setUndoStack((prev) => [...prev.slice(-29), savedId]);
     } catch (err) {
+      setPendingElements((prev) => prev.filter((item) => item.id !== tempId));
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save drawing');
-    } finally {
-      setDraftPoints([]);
-      setDraftStart(null);
-      setDraftEnd(null);
     }
   };
 
