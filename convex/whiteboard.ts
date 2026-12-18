@@ -304,6 +304,39 @@ export const addElement = mutation({
   },
 });
 
+export const updateElement = mutation({
+  args: {
+    sessionToken: v.string(),
+    elementId: v.id('whiteboardElements'),
+    x: v.optional(v.number()),
+    y: v.optional(v.number()),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
+    text: v.optional(v.string()),
+    points: v.optional(v.array(v.object({ x: v.number(), y: v.number() }))),
+  },
+  handler: async (ctx, args) => {
+    const caller = await requireSessionProfile(ctx, args.sessionToken);
+    const el = await ctx.db.get(args.elementId);
+    if (!el) throw new Error('Element not found.');
+
+    await assertBoardDrawPermission(ctx, caller, el.boardId);
+
+    if (el.boardId) {
+      await ctx.db.patch(el.boardId, { updatedAt: Date.now() });
+    }
+
+    await ctx.db.patch(args.elementId, {
+      ...(args.x !== undefined ? { x: args.x } : {}),
+      ...(args.y !== undefined ? { y: args.y } : {}),
+      ...(args.width !== undefined ? { width: args.width } : {}),
+      ...(args.height !== undefined ? { height: args.height } : {}),
+      ...(args.text !== undefined ? { text: args.text } : {}),
+      ...(args.points !== undefined ? { points: args.points } : {}),
+    });
+  },
+});
+
 export const deleteElement = mutation({
   args: {
     sessionToken: v.string(),

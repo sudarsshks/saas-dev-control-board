@@ -150,6 +150,7 @@ export function WhiteboardPage() {
   const mToggleBoardEdit = useMutation(anyApi.whiteboard.toggleBoardEditAccess);
   const mDeleteBoard = useMutation(anyApi.whiteboard.deletePersonalBoard);
   const mAddElement = useMutation(anyApi.whiteboard.addElement);
+  const mUpdateElement = useMutation(anyApi.whiteboard.updateElement);
   const mDeleteElement = useMutation(anyApi.whiteboard.deleteElement);
   const mClearBoard = useMutation(anyApi.whiteboard.clearBoard);
   const mAddPin = useMutation(anyApi.whiteboard.addPin);
@@ -176,8 +177,21 @@ export function WhiteboardPage() {
   const [pinColor, setPinColor] = useState<PinColor>('amber');
   const [selectedPin, setSelectedPin] = useState<WhiteboardPin | null>(null);
 
-  const [pendingTextPos, setPendingTextPos] = useState<Point | null>(null);
-  const [textInput, setTextInput] = useState('');
+  const [inlineText, setInlineText] = useState<{
+    x: number;
+    y: number;
+    value: string;
+    fontSize: number;
+    editingId?: string;
+  } | null>(null);
+
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [selectDragMode, setSelectDragMode] = useState<'none' | 'move' | 'resize'>('none');
+  const [selectStartPt, setSelectStartPt] = useState<Point | null>(null);
+  const [selectOriginalEl, setSelectOriginalEl] = useState<WhiteboardElement | null>(null);
+  const [optimisticUpdates, setOptimisticUpdates] = useState<
+    Record<string, Partial<WhiteboardElement>>
+  >({});
 
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [convertCategory, setConvertCategory] = useState<IssueCategory>('general_ui');
@@ -191,11 +205,14 @@ export function WhiteboardPage() {
   const pins = data?.pins ?? [];
   const cursors = (data?.cursors ?? []).filter((c) => c.userId !== profile?.id);
 
-  // Combine server elements with any in-flight optimistic strokes so there is zero flicker on pointer up
+  // Combine server elements with optimistic updates & pending strokes
+  const mergedServerElements = elements.map((el) =>
+    optimisticUpdates[el.id] ? { ...el, ...optimisticUpdates[el.id] } : el
+  );
   const visiblePending = pendingElements.filter(
     (p) => !elements.some((e) => e.id === p.id)
   );
-  const renderedElements = [...elements, ...visiblePending];
+  const renderedElements = [...mergedServerElements, ...visiblePending];
 
   const isBoardOwnerOrAdmin = Boolean(
     activeBoard && (activeBoard.ownerId === profile?.id || profile?.role === 'owner')
@@ -264,7 +281,8 @@ export function WhiteboardPage() {
         );
         ctx.stroke();
       } else if (el.type === 'text' && el.text) {
-        ctx.font = '600 16px Inter, system-ui, sans-serif';
+        const fontSize = el.height >= 12 ? el.height : 18;
+        ctx.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
         ctx.fillText(el.text, el.x, el.y);
       } else if (el.type === 'image' && el.imageUrl) {
         let img = imageCacheRef.current.get(el.imageUrl);
@@ -288,6 +306,39 @@ export function WhiteboardPage() {
     []
   );
 
+  const getElementBounds = useCallback((el: WhiteboardElement) => {
+    if (el.type === 'pen' || el.type === 'eraser') {
+      if (el.points.length === 0) return { x: el.x, y: el.y, w: 20, h: 20 };
+      let minX = Infinity,
+        minY = Infinity,
+        maxX = -Infinity,
+        maxY = -Infinity;
+      for (const p of el.points) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      return { x: minX, y: minY, w: Math.max(16, maxX - minX), h: Math.max(16, maxY - minY) };
+    }
+    if (el.type === 'text') {
+      const fontSize = el.height >= 12 ? el.height : 18;
+      const approxW = Math.max(el.width || 0, Math.max(60, (el.text?.length ?? 1) * fontSize * 0.6));
+      return {
+        x: el.x,
+        y: el.y - fontSize,
+        w: approxW,
+        h: fontSize * 1.3,
+      };
+    }
+    return {
+      x: Math.min(el.x, el.x + el.width),
+      y: Math.min(el.y, el.y + el.height),
+      w: Math.max(12, Math.abs(el.width)),
+      h: Math.max(12, Math.abs(el.height)),
+    };
+  }, []);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -296,7 +347,30 @@ export function WhiteboardPage() {
 
     ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
     for (const el of renderedElements) {
+      if (inlineText?.editingId === el.id) continue;
       drawElement(ctx, el);
+    }
+
+    // Draw selection box & resize handle
+    if (tool === 'select' && selectedElementId) {
+      const sel = renderedElements.find((e) => e.id === selectedElementId);
+      if (sel && sel.type !== 'eraser') {
+        const b = getElementBounds(sel);
+        ctx.save();
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
+        ctx.setLineDash([]);
+        if (sel.type !== 'pen') {
+          ctx.fillStyle = '#ffffff';
+          ctx.strokeStyle = '#2563eb';
+          ctx.lineWidth = 2;
+          ctx.fillRect(b.x + b.w - 1, b.y + b.h - 1, 10, 10);
+          ctx.strokeRect(b.x + b.w - 1, b.y + b.h - 1, 10, 10);
+        }
+        ctx.restore();
+      }
     }
 
     if (drawing) {
@@ -330,7 +404,21 @@ export function WhiteboardPage() {
         });
       }
     }
-  }, [renderedElements, drawing, tool, draftPoints, draftStart, draftEnd, color, strokeWidth, drawElement, imageTick]);
+  }, [
+    renderedElements,
+    drawing,
+    tool,
+    draftPoints,
+    draftStart,
+    draftEnd,
+    color,
+    strokeWidth,
+    drawElement,
+    imageTick,
+    selectedElementId,
+    getElementBounds,
+    inlineText?.editingId,
+  ]);
 
   const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>): Point => {
     const canvas = canvasRef.current!;
@@ -343,10 +431,79 @@ export function WhiteboardPage() {
     };
   };
 
+  const commitInlineText = async () => {
+    if (!inlineText || !sessionToken) {
+      setInlineText(null);
+      return;
+    }
+    const trimmed = inlineText.value.trim();
+    const editingId = inlineText.editingId;
+    const x = inlineText.x;
+    const y = inlineText.y;
+    const fontSize = inlineText.fontSize;
+    setInlineText(null);
+
+    if (!trimmed) return;
+
+    try {
+      if (editingId) {
+        setOptimisticUpdates((prev) => ({
+          ...prev,
+          [editingId]: { text: trimmed },
+        }));
+        await mUpdateElement({ sessionToken, elementId: editingId, text: trimmed });
+        setOptimisticUpdates((prev) => {
+          const next = { ...prev };
+          delete next[editingId];
+          return next;
+        });
+      } else {
+        const savedId = (await mAddElement({
+          sessionToken,
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
+          type: 'text',
+          x,
+          y,
+          width: Math.max(60, Math.round(trimmed.length * fontSize * 0.6)),
+          height: fontSize,
+          color,
+          strokeWidth,
+          text: trimmed,
+        })) as string;
+        setUndoStack((prev) => [...prev.slice(-29), savedId]);
+        setSelectedElementId(savedId);
+        setTool('select');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save text');
+    }
+  };
+
+  const findSelectableAt = (pt: Point): WhiteboardElement | undefined => {
+    for (let i = renderedElements.length - 1; i >= 0; i--) {
+      const el = renderedElements[i];
+      if (el.type === 'eraser') continue;
+      const b = getElementBounds(el);
+      if (
+        pt.x >= b.x - 8 &&
+        pt.x <= b.x + b.w + 8 &&
+        pt.y >= b.y - 8 &&
+        pt.y <= b.y + b.h + 8
+      ) {
+        return el;
+      }
+    }
+    return undefined;
+  };
+
   const handlePointerDown = async (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!sessionToken) return;
     setErrorMsg(null);
     const pt = getCanvasPoint(e);
+
+    if (inlineText) {
+      await commitInlineText();
+    }
 
     if (tool === 'pin') {
       setPendingPinPos(pt);
@@ -356,7 +513,42 @@ export function WhiteboardPage() {
       return;
     }
 
-    if (tool === 'select') return;
+    if (tool === 'select') {
+      if (selectedElementId) {
+        const sel = renderedElements.find((el) => el.id === selectedElementId);
+        if (sel && sel.type !== 'pen' && sel.type !== 'eraser') {
+          const b = getElementBounds(sel);
+          if (
+            Math.abs(pt.x - (b.x + b.w + 4)) <= 14 &&
+            Math.abs(pt.y - (b.y + b.h + 4)) <= 14
+          ) {
+            if (!canDrawOnActiveBoard) {
+              setErrorMsg('This personal board is View-Only.');
+              return;
+            }
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setSelectDragMode('resize');
+            setSelectStartPt(pt);
+            setSelectOriginalEl(sel);
+            return;
+          }
+        }
+      }
+
+      const hit = findSelectableAt(pt);
+      if (hit) {
+        setSelectedElementId(hit.id);
+        if (canDrawOnActiveBoard) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setSelectDragMode('move');
+          setSelectStartPt(pt);
+          setSelectOriginalEl(hit);
+        }
+      } else {
+        setSelectedElementId(null);
+      }
+      return;
+    }
 
     if (!canDrawOnActiveBoard) {
       setErrorMsg('This personal board is View-Only. Use "Drop Pin" to leave feedback!');
@@ -364,11 +556,11 @@ export function WhiteboardPage() {
     }
 
     if (tool === 'text') {
-      setPendingTextPos(pt);
-      setTextInput('');
+      setInlineText({ x: pt.x, y: pt.y + 18, value: '', fontSize: 18 });
       return;
     }
 
+    setSelectedElementId(null);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrawing(true);
     if (tool === 'pen' || tool === 'eraser') {
@@ -376,6 +568,27 @@ export function WhiteboardPage() {
     } else {
       setDraftStart(pt);
       setDraftEnd(pt);
+    }
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (tool !== 'select' || !canDrawOnActiveBoard) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const pt = {
+      x: Math.round(((e.clientX - rect.left) / rect.width) * CANVAS_WIDTH),
+      y: Math.round(((e.clientY - rect.top) / rect.height) * CANVAS_HEIGHT),
+    };
+    const hit = findSelectableAt(pt);
+    if (hit && hit.type === 'text') {
+      setInlineText({
+        x: hit.x,
+        y: hit.y,
+        value: hit.text,
+        fontSize: hit.height >= 12 ? hit.height : 18,
+        editingId: hit.id,
+      });
     }
   };
 
@@ -390,6 +603,57 @@ export function WhiteboardPage() {
         x: pt.x,
         y: pt.y,
       }).catch(() => {});
+    }
+
+    if (tool === 'select' && selectDragMode !== 'none' && selectStartPt && selectOriginalEl) {
+      const dx = pt.x - selectStartPt.x;
+      const dy = pt.y - selectStartPt.y;
+
+      if (selectDragMode === 'move') {
+        if (selectOriginalEl.type === 'pen') {
+          setOptimisticUpdates((prev) => ({
+            ...prev,
+            [selectOriginalEl.id]: {
+              points: selectOriginalEl.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+            },
+          }));
+        } else {
+          setOptimisticUpdates((prev) => ({
+            ...prev,
+            [selectOriginalEl.id]: {
+              x: selectOriginalEl.x + dx,
+              y: selectOriginalEl.y + dy,
+            },
+          }));
+        }
+      } else if (selectDragMode === 'resize') {
+        if (selectOriginalEl.type === 'text') {
+          const baseSize = selectOriginalEl.height >= 12 ? selectOriginalEl.height : 18;
+          const nextFontSize = Math.max(12, Math.min(96, Math.round(baseSize + dy * 0.6)));
+          setOptimisticUpdates((prev) => ({
+            ...prev,
+            [selectOriginalEl.id]: {
+              height: nextFontSize,
+              width: Math.max(60, Math.round((selectOriginalEl.text?.length ?? 1) * nextFontSize * 0.6)),
+            },
+          }));
+        } else {
+          const minDim = 20;
+          const newW =
+            selectOriginalEl.width >= 0
+              ? Math.max(minDim, selectOriginalEl.width + dx)
+              : Math.min(-minDim, selectOriginalEl.width + dx);
+          const newH =
+            selectOriginalEl.height >= 0
+              ? Math.max(minDim, selectOriginalEl.height + dy)
+              : Math.min(-minDim, selectOriginalEl.height + dy);
+          setOptimisticUpdates((prev) => ({
+            ...prev,
+            [selectOriginalEl.id]: { width: newW, height: newH },
+          }));
+        }
+      }
+      return;
     }
 
     if (!drawing) return;
@@ -412,17 +676,30 @@ export function WhiteboardPage() {
   }, [mDeleteElement, sessionToken, undoStack]);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKeyDown = async (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        const target = e.target as HTMLElement | null;
-        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+        if (isTyping) return;
         e.preventDefault();
         handleUndo();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElementId && !isTyping) {
+        if (!sessionToken || !canDrawOnActiveBoard) return;
+        e.preventDefault();
+        const idToDelete = selectedElementId;
+        setSelectedElementId(null);
+        try {
+          await mDeleteElement({ sessionToken, elementId: idToDelete });
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Unable to delete element');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo]);
+  }, [handleUndo, selectedElementId, sessionToken, canDrawOnActiveBoard, mDeleteElement]);
 
   const handleExportPng = () => {
     const layerCanvas = document.createElement('canvas');
@@ -525,6 +802,37 @@ export function WhiteboardPage() {
   };
 
   const handlePointerUp = async () => {
+    if (tool === 'select' && selectDragMode !== 'none' && selectOriginalEl && sessionToken) {
+      const id = selectOriginalEl.id;
+      const patch = optimisticUpdates[id];
+      setSelectDragMode('none');
+      setSelectStartPt(null);
+      setSelectOriginalEl(null);
+
+      if (patch) {
+        try {
+          await mUpdateElement({
+            sessionToken,
+            elementId: id,
+            ...(patch.x !== undefined ? { x: patch.x } : {}),
+            ...(patch.y !== undefined ? { y: patch.y } : {}),
+            ...(patch.width !== undefined ? { width: patch.width } : {}),
+            ...(patch.height !== undefined ? { height: patch.height } : {}),
+            ...(patch.points !== undefined ? { points: patch.points } : {}),
+          });
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to update element');
+        } finally {
+          setOptimisticUpdates((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        }
+      }
+      return;
+    }
+
     if (!drawing || !sessionToken) return;
 
     const currentTool = tool;
@@ -630,28 +938,6 @@ export function WhiteboardPage() {
       setTool('select');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to add pin');
-    }
-  };
-
-  const handleCreateText = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!sessionToken || !pendingTextPos || !textInput.trim()) return;
-    try {
-      await mAddElement({
-        sessionToken,
-        ...(queryBoardId ? { boardId: queryBoardId } : {}),
-        type: 'text',
-        x: pendingTextPos.x,
-        y: pendingTextPos.y,
-        width: 0,
-        height: 0,
-        color,
-        strokeWidth,
-        text: textInput.trim(),
-      });
-      setPendingTextPos(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to add text');
     }
   };
 
@@ -1218,6 +1504,7 @@ export function WhiteboardPage() {
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onDoubleClick={handleDoubleClick}
                 style={{
                   width: `${Math.round(CANVAS_WIDTH * zoom)}px`,
                   height: `${Math.round(CANVAS_HEIGHT * zoom)}px`,
@@ -1226,13 +1513,48 @@ export function WhiteboardPage() {
                   'block touch-none',
                   tool === 'pin'
                     ? 'cursor-crosshair'
+                    : tool === 'text'
+                    ? 'cursor-text'
                     : tool === 'eraser'
                     ? 'cursor-cell'
                     : tool === 'select'
-                    ? 'cursor-default'
+                    ? selectDragMode === 'resize'
+                      ? 'cursor-nwse-resize'
+                      : selectDragMode === 'move'
+                      ? 'cursor-grabbing'
+                      : 'cursor-default'
                     : 'cursor-crosshair'
                 )}
               />
+
+              {/* Inline Textbox Overlay */}
+              {inlineText && (
+                <input
+                  type="text"
+                  autoFocus
+                  value={inlineText.value}
+                  onChange={(e) =>
+                    setInlineText((prev) => (prev ? { ...prev, value: e.target.value } : null))
+                  }
+                  onBlur={() => commitInlineText()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitInlineText();
+                    } else if (e.key === 'Escape') {
+                      setInlineText(null);
+                    }
+                  }}
+                  placeholder="Type text..."
+                  style={{
+                    left: `${(inlineText.x / CANVAS_WIDTH) * 100}%`,
+                    top: `${((inlineText.y - inlineText.fontSize) / CANVAS_HEIGHT) * 100}%`,
+                    fontSize: `${Math.round(inlineText.fontSize * zoom)}px`,
+                    color,
+                  }}
+                  className="absolute z-30 min-w-[160px] px-1.5 py-0.5 bg-white/95 border-2 border-blue-500 rounded shadow-sm font-semibold focus:outline-none"
+                />
+              )}
 
               {pins.map((pin) => {
                 const style = PIN_COLOR_STYLES[pin.color];
@@ -1468,42 +1790,6 @@ export function WhiteboardPage() {
                 className="px-3.5 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg"
               >
                 Save Pin
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Add Text Modal */}
-      {pendingTextPos && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
-          <form
-            onSubmit={handleCreateText}
-            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-5 space-y-3"
-          >
-            <h3 className="text-sm font-semibold text-slate-900">Add Text Label</h3>
-            <input
-              type="text"
-              required
-              value={textInput}
-              onChange={(e) => setTextInput(e.target.value)}
-              placeholder="e.g. Teacher Dashboard Header"
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-              autoFocus
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPendingTextPos(null)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-600 rounded-lg hover:bg-slate-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-3.5 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg"
-              >
-                Place Text
               </button>
             </div>
           </form>
