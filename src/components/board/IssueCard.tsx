@@ -44,8 +44,10 @@ export function IssueCard({ issue, onSelect, isOverlay = false }: IssueCardProps
     <div
       ref={setNodeRef}
       style={style}
+      {...attributes}
+      {...listeners}
       className={cn(
-        'group bg-white rounded-xl border border-slate-200 p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all cursor-pointer select-none',
+        'group bg-white rounded-xl border border-slate-200 p-3 shadow-sm hover:shadow-md hover:border-slate-300 transition-all cursor-grab active:cursor-grabbing select-none touch-none',
         priorityMeta.borderAccent,
         isDragging && 'opacity-40',
         isOverlay && 'shadow-xl ring-2 ring-slate-900/10 rotate-[1deg]'
@@ -58,16 +60,12 @@ export function IssueCard({ issue, onSelect, isOverlay = false }: IssueCardProps
           <CategoryBadge category={issue.category} />
         </div>
 
-        <button
-          type="button"
-          {...attributes}
-          {...listeners}
-          onClick={(e) => e.stopPropagation()}
-          className="p-1 rounded text-slate-300 hover:text-slate-600 hover:bg-slate-100 cursor-grab active:cursor-grabbing opacity-70 group-hover:opacity-100"
-          aria-label={`Drag ${issue.title}`}
+        <span
+          className="p-1 rounded text-slate-300 group-hover:text-slate-500 opacity-70 group-hover:opacity-100"
+          aria-hidden="true"
         >
           <GripVertical className="h-3.5 w-3.5" />
-        </button>
+        </span>
       </div>
 
       <h4 className="text-sm font-medium text-slate-900 leading-snug mb-1.5 line-clamp-2">

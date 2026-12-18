@@ -88,6 +88,7 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
   const convex = useConvex();
   const [filters, setFilters] = useState<IssueFilters>(DEFAULT_FILTERS);
   const [error] = useState<string | null>(null);
+  const [optimisticPatches, setOptimisticPatches] = useState<Record<string, Partial<Issue>>>({});
 
   const boardData = useQuery(
     anyApi.board.getBoardData,
@@ -106,7 +107,14 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
   const realtimeStatus: RealtimeConnectionStatus =
     boardData !== undefined ? 'connected' : 'connecting';
 
-  const issues = boardData?.issues ?? [];
+  const rawIssues = boardData?.issues ?? [];
+  const issues = useMemo(
+    () =>
+      rawIssues.map((item) =>
+        optimisticPatches[item.id] ? { ...item, ...optimisticPatches[item.id] } : item
+      ),
+    [rawIssues, optimisticPatches]
+  );
   const profiles = boardData?.profiles ?? [];
   const activityLogs = boardData?.activityLogs ?? [];
   const invitations = boardData?.invitations ?? [];
@@ -167,16 +175,28 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
   const updateIssue = useCallback(
     async (id: string, patch: Partial<Issue>): Promise<Issue> => {
       if (!sessionToken) throw new Error('Not authenticated');
-      return (await mUpdateIssue({
-        sessionToken,
-        issueId: id,
-        title: patch.title,
-        description: patch.description,
-        category: patch.category,
-        status: patch.status,
-        priority: patch.priority,
-        assignedTo: patch.assigned_to,
-      })) as Issue;
+      setOptimisticPatches((prev) => ({
+        ...prev,
+        [id]: { ...(prev[id] ?? {}), ...patch, updated_at: new Date().toISOString() },
+      }));
+      try {
+        return (await mUpdateIssue({
+          sessionToken,
+          issueId: id,
+          title: patch.title,
+          description: patch.description,
+          category: patch.category,
+          status: patch.status,
+          priority: patch.priority,
+          assignedTo: patch.assigned_to,
+        })) as Issue;
+      } finally {
+        setOptimisticPatches((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
     },
     [mUpdateIssue, sessionToken]
   );

@@ -104,7 +104,7 @@ export function KanbanBoard({ issues, onSelectIssue, onQuickAdd }: KanbanBoardPr
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
-      activationConstraint: { distance: 6 },
+      activationConstraint: { distance: 8 },
     }),
     useSensor(KeyboardSensor)
   );
