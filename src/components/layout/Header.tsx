@@ -37,6 +37,7 @@ export function Header({
     { keys: ['/'], description: 'Focus issue search' },
     { keys: ['Esc'], description: 'Close modal or detail drawer' },
     { keys: ['Ctrl', 'Z'], description: 'Undo last drawing (Whiteboard)' },
+    { keys: ['Ctrl', 'C / V'], description: 'Copy / paste text or image (Whiteboard)' },
     { keys: ['Ctrl', 'Scroll'], description: 'Zoom in / out (Whiteboard)' },
   ];
 

@@ -187,6 +187,9 @@ export function WhiteboardPage() {
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
   const inlineOpenedAtRef = useRef<number>(0);
   const lastCursorSentRef = useRef<number>(0);
+  const lastPointerPosRef = useRef<Point>({ x: 160, y: 160 });
+  const copiedElementRef = useRef<WhiteboardElement | null>(null);
+  const uploadImageFileRef = useRef<((file: File, targetPos?: Point) => Promise<void>) | null>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const [imageTick, setImageTick] = useState(0);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -715,6 +718,7 @@ export function WhiteboardPage() {
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const pt = getCanvasPoint(e);
+    lastPointerPosRef.current = pt;
 
     if (sessionToken && Date.now() - lastCursorSentRef.current > 180) {
       lastCursorSentRef.current = Date.now();
@@ -806,6 +810,14 @@ export function WhiteboardPage() {
         if (isTyping) return;
         e.preventDefault();
         handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !isTyping) {
+        if (!selectedElementId) return;
+        const sel = renderedElements.find((el) => el.id === selectedElementId);
+        if (!sel || sel.type === 'eraser') return;
+        copiedElementRef.current = sel;
+        if (sel.type === 'text' && sel.text) {
+          navigator.clipboard?.writeText(sel.text).catch(() => {});
+        }
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElementId && !isTyping) {
         if (!sessionToken || !canDrawOnActiveBoard) return;
         e.preventDefault();
@@ -818,9 +830,109 @@ export function WhiteboardPage() {
         }
       }
     };
+
+    const onPaste = async (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+      if (isTyping || selectedTarget === null || !sessionToken) return;
+
+      if (!canDrawOnActiveBoard) {
+        setErrorMsg('This personal board is View-Only.');
+        return;
+      }
+
+      const items = Array.from(e.clipboardData?.items ?? []);
+      const imageItem = items.find((it) => it.type.startsWith('image/'));
+      if (imageItem) {
+        const file = imageItem.getAsFile();
+        if (file) {
+          e.preventDefault();
+          await uploadImageFileRef.current?.(file, lastPointerPosRef.current);
+          return;
+        }
+      }
+
+      const pastedText = e.clipboardData?.getData('text/plain')?.trim();
+      const copied = copiedElementRef.current;
+
+      if (pastedText) {
+        e.preventDefault();
+        const isInternalTextCopy = copied?.type === 'text' && copied.text === pastedText;
+        const x = isInternalTextCopy ? copied.x + 30 : lastPointerPosRef.current.x;
+        const y = isInternalTextCopy ? copied.y + 30 : lastPointerPosRef.current.y;
+        const fontSize = isInternalTextCopy && copied.height >= 12 ? copied.height : 18;
+        try {
+          const id = (await mAddElement({
+            sessionToken,
+            ...(queryBoardId ? { boardId: queryBoardId } : {}),
+            ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
+            type: 'text',
+            x,
+            y,
+            width: Math.max(60, Math.round(pastedText.length * fontSize * 0.6)),
+            height: fontSize,
+            color: isInternalTextCopy ? copied.color : color,
+            strokeWidth,
+            text: pastedText,
+          })) as string;
+          setUndoStack((prev) => [...prev.slice(-29), id]);
+          setSelectedElementId(id);
+          setTool('select');
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to paste text');
+        }
+        return;
+      }
+
+      if (copied && copied.type !== 'image' && copied.type !== 'eraser') {
+        e.preventDefault();
+        try {
+          const id = (await mAddElement({
+            sessionToken,
+            ...(queryBoardId ? { boardId: queryBoardId } : {}),
+            ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
+            type: copied.type,
+            ...(copied.points.length > 0
+              ? { points: copied.points.map((p) => ({ x: p.x + 30, y: p.y + 30 })) }
+              : {}),
+            x: copied.x + 30,
+            y: copied.y + 30,
+            width: copied.width,
+            height: copied.height,
+            color: copied.color,
+            strokeWidth: copied.strokeWidth,
+            ...(copied.text ? { text: copied.text } : {}),
+          })) as string;
+          setUndoStack((prev) => [...prev.slice(-29), id]);
+          setSelectedElementId(id);
+          setTool('select');
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to paste element');
+        }
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, selectedElementId, sessionToken, canDrawOnActiveBoard, mDeleteElement]);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [
+    handleUndo,
+    selectedElementId,
+    renderedElements,
+    sessionToken,
+    canDrawOnActiveBoard,
+    mDeleteElement,
+    selectedTarget,
+    mAddElement,
+    queryBoardId,
+    activePageIdForMutations,
+    color,
+    strokeWidth,
+  ]);
 
   const handleExportPng = () => {
     const layerCanvas = document.createElement('canvas');
@@ -849,79 +961,101 @@ export function WhiteboardPage() {
     link.click();
   };
 
+  const uploadImageFile = useCallback(
+    async (file: File, targetPos?: Point) => {
+      if (!sessionToken) return;
+      if (!canDrawOnActiveBoard) {
+        setErrorMsg('This personal board is View-Only.');
+        return;
+      }
+      if (!file.type.startsWith('image/')) {
+        setErrorMsg('Please select a valid image file (PNG, JPG, WEBP, GIF).');
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        setErrorMsg('Image must be under 10 MB.');
+        return;
+      }
+
+      setUploadingImage(true);
+      setErrorMsg(null);
+
+      try {
+        const objectUrl = URL.createObjectURL(file);
+        const dims = await new Promise<{ w: number; h: number }>((resolve, reject) => {
+          const probe = new Image();
+          probe.onload = () => {
+            const maxW = 560;
+            const scale = probe.naturalWidth > maxW ? maxW / probe.naturalWidth : 1;
+            resolve({
+              w: Math.max(80, Math.round(probe.naturalWidth * scale)),
+              h: Math.max(60, Math.round(probe.naturalHeight * scale)),
+            });
+            URL.revokeObjectURL(objectUrl);
+          };
+          probe.onerror = () => {
+            URL.revokeObjectURL(objectUrl);
+            reject(new Error('Could not read image dimensions.'));
+          };
+          probe.src = objectUrl;
+        });
+
+        const postUrl = (await mGenerateUploadUrl({ sessionToken })) as string;
+        const uploadRes = await fetch(postUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': file.type },
+          body: file,
+        });
+        if (!uploadRes.ok) throw new Error('Failed to upload image.');
+        const { storageId } = (await uploadRes.json()) as { storageId: string };
+
+        const offset = (elements.filter((el) => el.type === 'image').length % 5) * 40;
+        const x = targetPos ? targetPos.x : 120 + offset;
+        const y = targetPos ? targetPos.y : 100 + offset;
+
+        const id = (await mAddElement({
+          sessionToken,
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
+          ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
+          type: 'image',
+          x,
+          y,
+          width: dims.w,
+          height: dims.h,
+          color,
+          strokeWidth,
+          storageId,
+        })) as string;
+        setUndoStack((prev) => [...prev.slice(-29), id]);
+        setSelectedElementId(id);
+        setTool('select');
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to import image');
+      } finally {
+        setUploadingImage(false);
+      }
+    },
+    [
+      sessionToken,
+      canDrawOnActiveBoard,
+      mGenerateUploadUrl,
+      elements,
+      mAddElement,
+      queryBoardId,
+      activePageIdForMutations,
+      color,
+      strokeWidth,
+    ]
+  );
+
   const handleImportImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !sessionToken) return;
-
-    if (!canDrawOnActiveBoard) {
-      setErrorMsg('This personal board is View-Only.');
-      return;
-    }
-
-    if (!file.type.startsWith('image/')) {
-      setErrorMsg('Please select a valid image file (PNG, JPG, WEBP, GIF).');
-      return;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg('Image must be under 10 MB.');
-      return;
-    }
-
-    setUploadingImage(true);
-    setErrorMsg(null);
-
-    try {
-      // Measure natural dimensions
-      const objectUrl = URL.createObjectURL(file);
-      const dims = await new Promise<{ w: number; h: number }>((resolve, reject) => {
-        const probe = new Image();
-        probe.onload = () => {
-          const maxW = 560;
-          const scale = probe.naturalWidth > maxW ? maxW / probe.naturalWidth : 1;
-          resolve({
-            w: Math.max(80, Math.round(probe.naturalWidth * scale)),
-            h: Math.max(60, Math.round(probe.naturalHeight * scale)),
-          });
-          URL.revokeObjectURL(objectUrl);
-        };
-        probe.onerror = () => {
-          URL.revokeObjectURL(objectUrl);
-          reject(new Error('Could not read image dimensions.'));
-        };
-        probe.src = objectUrl;
-      });
-
-      const postUrl = (await mGenerateUploadUrl({ sessionToken })) as string;
-      const uploadRes = await fetch(postUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': file.type },
-        body: file,
-      });
-      if (!uploadRes.ok) throw new Error('Failed to upload image.');
-      const { storageId } = (await uploadRes.json()) as { storageId: string };
-
-      const offset = (elements.filter((el) => el.type === 'image').length % 5) * 40;
-      const id = (await mAddElement({
-        sessionToken,
-        ...(queryBoardId ? { boardId: queryBoardId } : {}),
-        ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
-        type: 'image',
-        x: 120 + offset,
-        y: 100 + offset,
-        width: dims.w,
-        height: dims.h,
-        color,
-        strokeWidth,
-        storageId,
-      })) as string;
-      setUndoStack((prev) => [...prev.slice(-29), id]);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to import image');
-    } finally {
-      setUploadingImage(false);
-    }
+    if (!file) return;
+    await uploadImageFile(file);
   };
+
+  uploadImageFileRef.current = uploadImageFile;
 
   const handlePointerUp = async () => {
     if (tool === 'select' && selectDragMode !== 'none' && selectOriginalEl && sessionToken) {
