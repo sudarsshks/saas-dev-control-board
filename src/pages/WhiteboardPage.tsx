@@ -1954,9 +1954,17 @@ export function WhiteboardPage() {
                       type="button"
                       onClick={async () => {
                         if (sessionToken) {
+                          setPendingElements([]);
+                          setOptimisticUpdates({});
+                          setSelectedElementId(null);
+                          setUndoStack([]);
+                          setInlineText(null);
                           await mClearBoard({
                             sessionToken,
                             ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                            ...(activePageIdForMutations
+                              ? { pageId: activePageIdForMutations }
+                              : {}),
                           });
                         }
                         setConfirmClear(false);
