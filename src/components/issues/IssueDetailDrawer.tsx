@@ -162,8 +162,7 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
     }
   };
 
-  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selected = Array.from(e.target.files ?? []);
+  const handleUploadFileList = async (selected: File[]) => {
     if (selected.length === 0) return;
     setUploading(true);
     setActionError(null);
@@ -180,8 +179,13 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
       setActionError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
       setUploading(false);
-      e.target.value = '';
     }
+  };
+
+  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    await handleUploadFileList(selected);
   };
 
   const handleRemoveAttachment = async (att: IssueAttachment) => {
@@ -517,21 +521,40 @@ export function IssueDetailDrawer({ issueId, onClose }: IssueDetailDrawerProps) 
             </div>
 
             {!issue.deleted_at && (
-              <form onSubmit={handleAddComment} className="flex gap-2">
-                <input
-                  type="text"
+              <form onSubmit={handleAddComment} className="flex items-end gap-2">
+                <textarea
+                  rows={2}
                   value={newComment}
                   onChange={(e) => setNewComment(e.target.value)}
-                  placeholder="Write a comment, testing note, or blocker..."
-                  className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      if (newComment.trim()) {
+                        handleAddComment(e as unknown as React.FormEvent);
+                      }
+                    }
+                  }}
+                  onPaste={async (e) => {
+                    const items = Array.from(e.clipboardData?.items ?? []);
+                    const imageFiles = items
+                      .filter((it) => it.type.startsWith('image/'))
+                      .map((it) => it.getAsFile())
+                      .filter((f): f is File => Boolean(f));
+                    if (imageFiles.length > 0) {
+                      e.preventDefault();
+                      await handleUploadFileList(imageFiles);
+                    }
+                  }}
+                  placeholder="Write or paste a comment, logs, or screenshot (Ctrl+V)..."
+                  className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10 resize-y"
                 />
                 <button
                   type="submit"
-                  disabled={!newComment.trim()}
-                  className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                  disabled={!newComment.trim() || uploading}
+                  className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  <span>Post</span>
+                  <span>{uploading ? 'Uploading...' : 'Post'}</span>
                 </button>
               </form>
             )}
