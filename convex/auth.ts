@@ -63,6 +63,17 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
   return constantTimeEqual(hashHex, expected);
 }
 
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const RESET_CODE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const MAX_RESET_ATTEMPTS = 5;
+
+function generateResetCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+}
+
 export async function requireSessionProfile(
   ctx: QueryCtx | MutationCtx,
   sessionToken: string
@@ -72,7 +83,7 @@ export async function requireSessionProfile(
     .withIndex('by_token', (q) => q.eq('token', sessionToken))
     .unique();
 
-  if (!session) {
+  if (!session || Date.now() - session.createdAt > SESSION_TTL_MS) {
     throw new Error('Invalid or expired session. Please sign in again.');
   }
 
@@ -161,7 +172,7 @@ export const getSessionProfile = query({
       .query('sessions')
       .withIndex('by_token', (q) => q.eq('token', sessionToken))
       .unique();
-    if (!session) return null;
+    if (!session || Date.now() - session.createdAt > SESSION_TTL_MS) return null;
     const profile = await ctx.db.get(session.userId);
     if (!profile) return null;
     return await sanitizeProfile(ctx, profile);
@@ -182,20 +193,19 @@ export const continueAsGuest = mutation({
 
     const isSudar = trimmed.toLowerCase() === 'sudar';
     const allProfiles = await ctx.db.query('profiles').collect();
-    const hasSudarOwner = allProfiles.some(
-      (p) => p.role === 'owner' && p.username.trim().toLowerCase() === 'sudar'
-    );
+    // CRITICAL: Once ANY owner exists, nobody can claim owner or bypass passcode via guest name
+    const hasAnyOwner = allProfiles.some((p) => p.role === 'owner');
 
     if (existingSessionToken) {
       const existingSession = await ctx.db
         .query('sessions')
         .withIndex('by_token', (q) => q.eq('token', existingSessionToken))
         .unique();
-      if (existingSession) {
+      if (existingSession && Date.now() - existingSession.createdAt <= SESSION_TTL_MS) {
         const currentProfile = await ctx.db.get(existingSession.userId);
         if (currentProfile) {
           const nextRole =
-            isSudar && !hasSudarOwner ? 'owner' : currentProfile.role;
+            isSudar && !hasAnyOwner ? 'owner' : currentProfile.role;
           await ctx.db.patch(existingSession.userId, {
             username: trimmed,
             role: nextRole,
@@ -213,7 +223,7 @@ export const continueAsGuest = mutation({
     }
 
     const settings = await ctx.db.query('workspaceSettings').first();
-    if (settings?.requirePasscode && settings.passcodeHash && !(isSudar && !hasSudarOwner)) {
+    if (settings?.requirePasscode && settings.passcodeHash && !(isSudar && !hasAnyOwner)) {
       const provided = passcode?.trim() ?? '';
       const validPasscode = await verifyPassword(provided, settings.passcodeHash);
       if (!validPasscode) {
@@ -225,7 +235,7 @@ export const continueAsGuest = mutation({
 
     const userId = await ctx.db.insert('profiles', {
       username: trimmed,
-      role: isSudar && !hasSudarOwner ? 'owner' : 'collaborator',
+      role: isSudar && !hasAnyOwner ? 'owner' : 'collaborator',
       isVerified: false,
       isActive: true,
       createdAt: now,
@@ -269,11 +279,9 @@ export const signUpWithEmail = mutation({
     }
 
     const allProfiles = await ctx.db.query('profiles').collect();
-    const hasSudarOwner = allProfiles.some(
-      (p) => p.role === 'owner' && p.username.trim().toLowerCase() === 'sudar'
-    );
+    const hasAnyOwner = allProfiles.some((p) => p.role === 'owner');
     let assignedRole: 'owner' | 'developer' | 'collaborator' =
-      trimmedName.toLowerCase() === 'sudar' && !hasSudarOwner ? 'owner' : 'collaborator';
+      trimmedName.toLowerCase() === 'sudar' && !hasAnyOwner ? 'owner' : 'collaborator';
 
     const invite = await ctx.db
       .query('teamInvitations')
@@ -459,6 +467,131 @@ export const removeProfileAvatar = mutation({
     });
     const updated = await ctx.db.get(profile._id);
     return await sanitizeProfile(ctx, updated!);
+  },
+});
+
+export const generatePasswordResetCode = mutation({
+  args: {
+    sessionToken: v.string(),
+    memberId: v.id('profiles'),
+  },
+  handler: async (ctx, { sessionToken, memberId }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    if (caller.role !== 'owner') {
+      throw new Error('Only board owners can generate password reset codes.');
+    }
+
+    const target = await ctx.db.get(memberId);
+    if (!target || !target.email) {
+      throw new Error('Target user does not have a verified email account.');
+    }
+
+    // Invalidate any previous unused reset codes for this user
+    const existingResets = await ctx.db
+      .query('passwordResets')
+      .withIndex('by_userId', (q) => q.eq('userId', memberId))
+      .collect();
+    const now = Date.now();
+    for (const r of existingResets) {
+      if (!r.usedAt) {
+        await ctx.db.patch(r._id, { usedAt: now });
+      }
+    }
+
+    const plainCode = generateResetCode();
+    const salt = generateRandomToken().slice(0, 16);
+    const codeHash = await hashPassword(plainCode, salt);
+
+    await ctx.db.insert('passwordResets', {
+      userId: memberId,
+      codeHash,
+      attempts: 0,
+      expiresAt: now + RESET_CODE_TTL_MS,
+      createdBy: caller._id,
+      createdAt: now,
+    });
+
+    return {
+      code: plainCode,
+      email: target.email,
+      expiresAt: new Date(now + RESET_CODE_TTL_MS).toISOString(),
+    };
+  },
+});
+
+export const resetPasswordWithCode = mutation({
+  args: {
+    email: v.string(),
+    code: v.string(),
+    newPassword: v.string(),
+  },
+  handler: async (ctx, { email, code, newPassword }) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedCode = code.trim().toUpperCase();
+    if (!normalizedEmail.includes('@')) throw new Error('Enter a valid email address.');
+    if (!normalizedCode) throw new Error('Enter your one-time reset code.');
+    if (newPassword.length < 6) {
+      throw new Error('New password must be at least 6 characters.');
+    }
+
+    const profile = await ctx.db
+      .query('profiles')
+      .withIndex('by_email', (q) => q.eq('email', normalizedEmail))
+      .unique();
+    if (!profile || !profile.isActive) {
+      throw new Error('Invalid email or reset code.');
+    }
+
+    const resets = await ctx.db
+      .query('passwordResets')
+      .withIndex('by_userId', (q) => q.eq('userId', profile._id))
+      .collect();
+    const now = Date.now();
+    const activeReset = resets
+      .filter((r) => !r.usedAt && r.expiresAt > now)
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+
+    if (!activeReset) {
+      throw new Error('Reset code expired or not found. Ask an owner for a new code.');
+    }
+
+    if (activeReset.attempts >= MAX_RESET_ATTEMPTS) {
+      throw new Error('Too many failed attempts. Ask an owner for a new reset code.');
+    }
+
+    const valid = await verifyPassword(normalizedCode, activeReset.codeHash);
+    if (!valid) {
+      await ctx.db.patch(activeReset._id, { attempts: activeReset.attempts + 1 });
+      throw new Error('Invalid reset code.');
+    }
+
+    const salt = generateRandomToken().slice(0, 16);
+    const passwordHash = await hashPassword(newPassword, salt);
+
+    await ctx.db.patch(activeReset._id, { usedAt: now });
+    await ctx.db.patch(profile._id, {
+      passwordHash,
+      updatedAt: now,
+    });
+
+    // Revoke all old sessions for security
+    const oldSessions = await ctx.db
+      .query('sessions')
+      .withIndex('by_userId', (q) => q.eq('userId', profile._id))
+      .collect();
+    for (const s of oldSessions) {
+      await ctx.db.delete(s._id);
+    }
+
+    const token = generateRandomToken();
+    await ctx.db.insert('sessions', {
+      userId: profile._id,
+      token,
+      createdAt: now,
+    });
+
+    const updated = await ctx.db.get(profile._id);
+    return { sessionToken: token, profile: await sanitizeProfile(ctx, updated!) };
   },
 });
 

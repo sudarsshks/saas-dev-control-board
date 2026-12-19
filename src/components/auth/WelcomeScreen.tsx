@@ -3,13 +3,20 @@ import { AlertCircle, ArrowRight, CheckCircle2, Mail, ShieldCheck, User } from '
 import { useAuth } from '@/contexts/AuthContext';
 
 export function WelcomeScreen() {
-  const { continueAsGuest, signInWithEmail, signUpWithEmail, isConfigured, requirePasscode } =
-    useAuth();
-  const [mode, setMode] = useState<'quick' | 'signin' | 'signup'>('quick');
+  const {
+    continueAsGuest,
+    signInWithEmail,
+    signUpWithEmail,
+    resetPasswordWithCode,
+    isConfigured,
+    requirePasscode,
+  } = useAuth();
+  const [mode, setMode] = useState<'quick' | 'signin' | 'signup' | 'reset'>('quick');
   const [username, setUsername] = useState('');
   const [passcode, setPasscode] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [resetCode, setResetCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -57,9 +64,11 @@ export function WelcomeScreen() {
         await continueAsGuest(username, passcode);
       } else if (mode === 'signin') {
         await signInWithEmail(email, password);
-      } else {
+      } else if (mode === 'signup') {
         await signUpWithEmail(email, password, username);
         setInfoMsg('Account created! If email confirmation is enabled, check your inbox.');
+      } else {
+        await resetPasswordWithCode(email, resetCode, password);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Authentication failed');
@@ -103,13 +112,22 @@ export function WelcomeScreen() {
                 Sign in with your invited team email for verified role permissions.
               </p>
             </>
-          ) : (
+          ) : mode === 'signup' ? (
             <>
               <h1 className="text-xl font-semibold text-slate-900 mb-1">
                 Create Verified Team Account
               </h1>
               <p className="text-sm text-slate-500 mb-6">
                 Register with your team email to claim an invited role.
+              </p>
+            </>
+          ) : (
+            <>
+              <h1 className="text-xl font-semibold text-slate-900 mb-1">
+                Reset Password
+              </h1>
+              <p className="text-sm text-slate-500 mb-6">
+                Enter your email, the 8-character reset code from your board owner, and a new password.
               </p>
             </>
           )}
@@ -175,7 +193,7 @@ export function WelcomeScreen() {
               </div>
             )}
 
-            {(mode === 'signin' || mode === 'signup') && (
+            {(mode === 'signin' || mode === 'signup' || mode === 'reset') && (
               <>
                 <div>
                   <label
@@ -197,13 +215,46 @@ export function WelcomeScreen() {
                     />
                   </div>
                 </div>
+                {mode === 'reset' && (
+                  <div>
+                    <label
+                      htmlFor="reset-code-input"
+                      className="block text-sm font-medium text-slate-700 mb-1.5"
+                    >
+                      One-Time Reset Code
+                    </label>
+                    <input
+                      id="reset-code-input"
+                      type="text"
+                      required
+                      value={resetCode}
+                      onChange={(e) => setResetCode(e.target.value.toUpperCase())}
+                      placeholder="e.g. A7K9P2M4"
+                      className="w-full px-3 py-2.5 text-sm font-mono uppercase bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
+                    />
+                  </div>
+                )}
                 <div>
-                  <label
-                    htmlFor="password-input"
-                    className="block text-sm font-medium text-slate-700 mb-1.5"
-                  >
-                    Password
-                  </label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label
+                      htmlFor="password-input"
+                      className="block text-sm font-medium text-slate-700"
+                    >
+                      {mode === 'reset' ? 'New Password' : 'Password'}
+                    </label>
+                    {mode === 'signin' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('reset');
+                          setErrorMsg(null);
+                        }}
+                        className="text-xs text-slate-600 hover:text-slate-900 hover:underline"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
                   <input
                     id="password-input"
                     type="password"
@@ -230,7 +281,9 @@ export function WelcomeScreen() {
                   ? 'Continue'
                   : mode === 'signin'
                   ? 'Sign In'
-                  : 'Create Account'}
+                  : mode === 'signup'
+                  ? 'Create Account'
+                  : 'Reset Password & Sign In'}
               </span>
               <ArrowRight className="h-4 w-4" />
             </button>

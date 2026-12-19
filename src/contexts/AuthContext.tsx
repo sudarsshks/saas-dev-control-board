@@ -17,6 +17,10 @@ interface AuthContextValue {
   updateWorkspacePasscode: (requirePasscode: boolean, passcode?: string) => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string, username: string) => Promise<void>;
+  resetPasswordWithCode: (email: string, code: string, newPassword: string) => Promise<void>;
+  generatePasswordResetCode: (
+    memberId: string
+  ) => Promise<{ code: string; email: string; expiresAt: string }>;
   upgradeToVerifiedAccount: (email: string, password: string) => Promise<void>;
   updateDisplayName: (username: string) => Promise<void>;
   uploadAvatar: (file: File) => Promise<void>;
@@ -49,6 +53,8 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
   const mUpdateWorkspacePasscode = useMutation(anyApi.auth.updateWorkspacePasscode);
   const mSignIn = useMutation(anyApi.auth.signInWithEmail);
   const mSignUp = useMutation(anyApi.auth.signUpWithEmail);
+  const mResetWithCode = useMutation(anyApi.auth.resetPasswordWithCode);
+  const mGenerateResetCode = useMutation(anyApi.auth.generatePasswordResetCode);
   const mUpgrade = useMutation(anyApi.auth.upgradeToVerifiedAccount);
   const mUpdateName = useMutation(anyApi.auth.updateDisplayName);
   const mUpdateAvatar = useMutation(anyApi.auth.updateProfileAvatar);
@@ -102,6 +108,27 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
       persistToken(res.sessionToken);
     },
     [mSignUp]
+  );
+
+  const resetPasswordWithCode = useCallback(
+    async (email: string, code: string, newPassword: string) => {
+      setError(null);
+      const res = await mResetWithCode({ email, code, newPassword });
+      persistToken(res.sessionToken);
+    },
+    [mResetWithCode]
+  );
+
+  const generatePasswordResetCode = useCallback(
+    async (memberId: string) => {
+      if (!sessionToken) throw new Error('Not authenticated');
+      return (await mGenerateResetCode({ sessionToken, memberId })) as {
+        code: string;
+        email: string;
+        expiresAt: string;
+      };
+    },
+    [mGenerateResetCode, sessionToken]
   );
 
   const upgradeToVerifiedAccount = useCallback(
@@ -174,6 +201,8 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
         updateWorkspacePasscode,
         signInWithEmail,
         signUpWithEmail,
+        resetPasswordWithCode,
+        generatePasswordResetCode,
         upgradeToVerifiedAccount,
         updateDisplayName,
         uploadAvatar,
@@ -207,6 +236,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             throw new Error('Convex is not configured');
           },
           signUpWithEmail: async () => {
+            throw new Error('Convex is not configured');
+          },
+          resetPasswordWithCode: async () => {
+            throw new Error('Convex is not configured');
+          },
+          generatePasswordResetCode: async () => {
             throw new Error('Convex is not configured');
           },
           upgradeToVerifiedAccount: async () => {

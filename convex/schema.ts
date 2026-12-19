@@ -73,6 +73,16 @@ export default defineSchema({
     .index('by_token', ['token'])
     .index('by_userId', ['userId']),
 
+  passwordResets: defineTable({
+    userId: v.id('profiles'),
+    codeHash: v.string(),
+    attempts: v.number(),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.number()),
+    createdBy: v.id('profiles'),
+    createdAt: v.number(),
+  }).index('by_userId', ['userId']),
+
   issues: defineTable({
     title: v.string(),
     description: v.string(),

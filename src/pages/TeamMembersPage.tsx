@@ -1,5 +1,15 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, MailPlus, ShieldCheck, Trash2, UserCheck, UserX } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  MailPlus,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  UserX,
+} from 'lucide-react';
 import { ROLE_META } from '@/lib/constants';
 import { canManageTeam } from '@/lib/permissions';
 import { useAuth } from '@/contexts/AuthContext';
@@ -9,7 +19,7 @@ import { UserAvatar } from '@/components/ui/UserAvatar';
 import type { Profile, UserRole } from '@/types/database';
 
 export function TeamMembersPage() {
-  const { profile } = useAuth();
+  const { profile, generatePasswordResetCode } = useAuth();
   const {
     profiles,
     issues,
@@ -27,6 +37,12 @@ export function TeamMembersPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [memberToDelete, setMemberToDelete] = useState<Profile | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [resetModalData, setResetModalData] = useState<{
+    username: string;
+    email: string;
+    code: string;
+  } | null>(null);
+  const [copiedReset, setCopiedReset] = useState(false);
 
   const activeIssues = issues.filter((i) => i.deleted_at === null);
 
@@ -217,6 +233,34 @@ export function TeamMembersPage() {
                                 </>
                               )}
                             </button>
+                            {member.email && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setErrorMsg(null);
+                                  setCopiedReset(false);
+                                  try {
+                                    const res = await generatePasswordResetCode(member.id);
+                                    setResetModalData({
+                                      username: member.username,
+                                      email: res.email,
+                                      code: res.code,
+                                    });
+                                  } catch (err) {
+                                    setErrorMsg(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Failed to generate reset code'
+                                    );
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                                title={`Generate 15-minute password reset code for ${member.username}`}
+                              >
+                                <KeyRound className="h-3.5 w-3.5" />
+                                <span>Reset Password</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setMemberToDelete(member)}
@@ -237,6 +281,51 @@ export function TeamMembersPage() {
           </table>
         </div>
       </div>
+
+      {/* One-Time Password Reset Code Modal */}
+      {resetModalData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-[1px]">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                One-Time Password Reset Code
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Share this code with <strong>{resetModalData.username}</strong> (
+                {resetModalData.email}). It expires in <strong>15 minutes</strong> and works once
+                via <strong>Team Email Sign In → Forgot password?</strong>.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-4 py-3 rounded-xl bg-slate-100 border border-slate-200">
+              <code className="text-lg font-mono font-bold tracking-widest text-slate-900">
+                {resetModalData.code}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(resetModalData.code);
+                  setCopiedReset(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>{copiedReset ? 'Copied!' : 'Copy'}</span>
+              </button>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setResetModalData(null)}
+                className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Permanent Delete User Confirmation Modal */}
       {memberToDelete && (

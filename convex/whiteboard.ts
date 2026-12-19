@@ -544,6 +544,15 @@ export const addElement = mutation({
     const caller = await requireSessionProfile(ctx, args.sessionToken);
     await assertBoardDrawPermission(ctx, caller, args.boardId);
 
+    if (args.type === 'image') {
+      if (!args.storageId) throw new Error('Image file is required.');
+      const meta = await ctx.db.system.get(args.storageId);
+      if (!meta || !(meta.contentType ?? '').startsWith('image/') || meta.size > 10 * 1024 * 1024) {
+        if (meta) await ctx.storage.delete(args.storageId);
+        throw new Error('Whiteboard images must be valid image files under 10 MB.');
+      }
+    }
+
     const now = Date.now();
     if (args.boardId) {
       await ctx.db.patch(args.boardId, { updatedAt: now });
