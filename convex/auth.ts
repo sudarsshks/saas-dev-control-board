@@ -8,20 +8,59 @@ function generateRandomToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function pbkdf2Hex(password: string, salt: string): Promise<string> {
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: enc.encode(salt),
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 async function hashPassword(password: string, salt: string): Promise<string> {
+  const hashHex = await pbkdf2Hex(password, salt);
+  return `pbkdf2:${salt}:${hashHex}`;
+}
+
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split(':');
+  if (parts[0] === 'pbkdf2' && parts.length === 3) {
+    const [, salt, expected] = parts;
+    if (!salt || !expected) return false;
+    const computed = await pbkdf2Hex(password, salt);
+    return constantTimeEqual(computed, expected);
+  }
+  // Backward-compatible verification for legacy SHA-256 hashes
+  const [salt, expected] = parts;
+  if (!salt || !expected) return false;
   const data = new TextEncoder().encode(`${salt}:${password}`);
   const digest = await crypto.subtle.digest('SHA-256', data);
   const hashHex = Array.from(new Uint8Array(digest), (b) =>
     b.toString(16).padStart(2, '0')
   ).join('');
-  return `${salt}:${hashHex}`;
-}
-
-async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  const [salt] = stored.split(':');
-  if (!salt) return false;
-  const computed = await hashPassword(password, salt);
-  return computed === stored;
+  return constantTimeEqual(hashHex, expected);
 }
 
 export async function requireSessionProfile(
@@ -288,6 +327,9 @@ export const signInWithEmail = mutation({
     if (!valid) {
       throw new Error('Invalid email or password.');
     }
+    if (!profile.isActive) {
+      throw new Error('Your account has been deactivated by an administrator.');
+    }
 
     const token = generateRandomToken();
     await ctx.db.insert('sessions', {
@@ -375,6 +417,15 @@ export const updateProfileAvatar = mutation({
   },
   handler: async (ctx, { sessionToken, storageId }) => {
     const profile = await requireSessionProfile(ctx, sessionToken);
+    const meta = await ctx.db.system.get(storageId);
+    if (!meta) {
+      throw new Error('Uploaded file not found.');
+    }
+    const contentType = meta.contentType ?? '';
+    if (!contentType.startsWith('image/') || meta.size > 5 * 1024 * 1024) {
+      await ctx.storage.delete(storageId);
+      throw new Error('Profile photo must be an image under 5 MB.');
+    }
     if (profile.avatarStorageId) {
       try {
         await ctx.storage.delete(profile.avatarStorageId);

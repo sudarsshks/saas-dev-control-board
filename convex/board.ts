@@ -32,11 +32,12 @@ function mapIssue(
   };
 }
 
-async function mapProfile(ctx: QueryCtx, p: Doc<'profiles'>) {
+async function mapProfile(ctx: QueryCtx, p: Doc<'profiles'>, caller: Doc<'profiles'>) {
+  const canSeeEmail = caller.role === 'owner' || caller._id === p._id;
   return {
     id: p._id,
     username: p.username,
-    email: p.email ?? null,
+    email: canSeeEmail ? p.email ?? null : null,
     avatar_url: p.avatarStorageId ? await ctx.storage.getUrl(p.avatarStorageId) : null,
     role: p.role,
     is_verified: p.isVerified,
@@ -152,7 +153,7 @@ export const getBoardData = query({
       issues: visibleIssues.map((i) =>
         mapIssue(i, commentCounts.get(i._id) ?? 0, attachmentCounts.get(i._id) ?? 0)
       ),
-      profiles: await Promise.all(sortedProfiles.map((p) => mapProfile(ctx, p))),
+      profiles: await Promise.all(sortedProfiles.map((p) => mapProfile(ctx, p, caller))),
       activityLogs: logs.map(mapActivityLog),
       invitations: invitations.map((inv) => ({
         id: inv._id,
@@ -470,7 +471,11 @@ export const restoreIssue = mutation({
 export const getIssueDetails = query({
   args: { sessionToken: v.string(), issueId: v.id('issues') },
   handler: async (ctx, { sessionToken, issueId }) => {
-    await requireSessionProfile(ctx, sessionToken);
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const issue = await ctx.db.get(issueId);
+    if (!issue || (issue.deletedAt !== undefined && caller.role !== 'owner')) {
+      throw new Error('Issue not found.');
+    }
 
     const comments = await ctx.db
       .query('comments')
@@ -593,7 +598,25 @@ export const saveAttachment = mutation({
   handler: async (ctx, args) => {
     const caller = await requireSessionProfile(ctx, args.sessionToken);
     const issue = await ctx.db.get(args.issueId);
-    if (!issue) throw new Error('Issue not found.');
+    if (!issue || issue.deletedAt !== undefined) throw new Error('Issue not found.');
+
+    const storageMeta = await ctx.db.system.get(args.storageId);
+    if (!storageMeta) throw new Error('Uploaded file not found.');
+    const serverSize = storageMeta.size;
+    const serverType = storageMeta.contentType ?? args.fileType;
+    const allowedMime = [
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'text/plain',
+    ];
+    if (serverSize <= 0 || serverSize > 10 * 1024 * 1024 || !allowedMime.includes(serverType)) {
+      await ctx.storage.delete(args.storageId);
+      throw new Error('Invalid attachment type or file exceeds 10 MB.');
+    }
 
     const now = Date.now();
     const id = await ctx.db.insert('attachments', {
@@ -601,8 +624,8 @@ export const saveAttachment = mutation({
       uploadedBy: caller._id,
       storageId: args.storageId,
       fileName: args.fileName,
-      fileType: args.fileType,
-      fileSize: args.fileSize,
+      fileType: serverType,
+      fileSize: serverSize,
       createdAt: now,
     });
 
@@ -677,6 +700,9 @@ export const updateMemberRole = mutation({
     if (caller.role !== 'owner') {
       throw new Error('Only board owners can change member roles.');
     }
+    if (memberId === caller._id) {
+      throw new Error('You cannot change your own role.');
+    }
     await ctx.db.patch(memberId, { role, updatedAt: Date.now() });
   },
 });
@@ -691,6 +717,9 @@ export const toggleMemberActive = mutation({
     const caller = await requireSessionProfile(ctx, sessionToken);
     if (caller.role !== 'owner') {
       throw new Error('Only board owners can activate or deactivate members.');
+    }
+    if (memberId === caller._id) {
+      throw new Error('You cannot deactivate your own account.');
     }
     await ctx.db.patch(memberId, { isActive, updatedAt: Date.now() });
   },
