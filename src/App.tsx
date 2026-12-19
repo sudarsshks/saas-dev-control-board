@@ -104,7 +104,8 @@ function WorkspaceShell() {
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
-          target.isContentEditable);
+          target.isContentEditable ||
+          Boolean(target.closest('[data-whiteboard-canvas]')));
 
       if (e.key === 'Escape') {
         setCreateModalOpen(false);

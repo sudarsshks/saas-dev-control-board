@@ -325,6 +325,7 @@ export function WhiteboardPage() {
   const [convertSuccess, setConvertSuccess] = useState<string | null>(null);
 
   const [confirmClear, setConfirmClear] = useState(false);
+  const lastEmptyClickRef = useRef<Point | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const pages = data?.pages ?? [{ id: null, pageNumber: 1, title: 'Page 1', paperType: 'dot' as PaperType }];
@@ -345,6 +346,7 @@ export function WhiteboardPage() {
     setUndoStack([]);
     setInlineText(null);
     setConfirmClear(false);
+    lastEmptyClickRef.current = null;
   }, [selectedTarget, selectedPageId]);
 
   // Prune pending elements once the server query has synced them
@@ -701,6 +703,7 @@ export function WhiteboardPage() {
   const handlePointerDown = async (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!sessionToken) return;
     setErrorMsg(null);
+    e.currentTarget.focus({ preventScroll: true });
     const pt = getCanvasPoint(e);
 
     if (inlineText) {
@@ -739,6 +742,7 @@ export function WhiteboardPage() {
 
       const hit = findSelectableAt(pt);
       if (hit) {
+        lastEmptyClickRef.current = null;
         setSelectedElementId(hit.id);
         if (canDrawOnActiveBoard) {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -748,9 +752,12 @@ export function WhiteboardPage() {
         }
       } else {
         setSelectedElementId(null);
+        lastEmptyClickRef.current = canDrawOnActiveBoard ? pt : null;
       }
       return;
     }
+
+    lastEmptyClickRef.current = null;
 
     if (!canDrawOnActiveBoard) {
       setErrorMsg('This personal board is View-Only. Use "Drop Pin" to leave feedback!');
@@ -900,6 +907,36 @@ export function WhiteboardPage() {
       const isTyping =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
 
+      if (
+        !isTyping &&
+        !inlineText &&
+        tool === 'select' &&
+        lastEmptyClickRef.current &&
+        canDrawOnActiveBoard &&
+        selectedTarget !== null &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key.length === 1
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const pt = lastEmptyClickRef.current;
+        lastEmptyClickRef.current = null;
+        inlineOpenedAtRef.current = Date.now();
+        setInlineText({
+          x: pt.x,
+          y: pt.y + textFontSize,
+          value: e.key,
+          fontSize: textFontSize,
+          fontFamily: textFontFamily,
+          fontBold: textBold,
+          fontItalic: textItalic,
+          fontUnderline: textUnderline,
+        });
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (isTyping) return;
         e.preventDefault();
@@ -1026,6 +1063,13 @@ export function WhiteboardPage() {
     activePageIdForMutations,
     color,
     strokeWidth,
+    tool,
+    inlineText,
+    textFontSize,
+    textFontFamily,
+    textBold,
+    textItalic,
+    textUnderline,
   ]);
 
   const handleExportPng = () => {
@@ -2492,6 +2536,8 @@ export function WhiteboardPage() {
             >
               <canvas
                 ref={canvasRef}
+                tabIndex={0}
+                data-whiteboard-canvas="true"
                 width={CANVAS_WIDTH}
                 height={CANVAS_HEIGHT}
                 onPointerDown={handlePointerDown}
@@ -2503,7 +2549,7 @@ export function WhiteboardPage() {
                   height: `${Math.round(CANVAS_HEIGHT * zoom)}px`,
                 }}
                 className={cn(
-                  'block touch-none',
+                  'block touch-none focus:outline-none',
                   tool === 'pin'
                     ? 'cursor-crosshair'
                     : tool === 'text'
