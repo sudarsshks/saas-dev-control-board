@@ -8,6 +8,7 @@ export function WelcomeScreen() {
     signInWithEmail,
     signUpWithEmail,
     resetPasswordWithCode,
+    requestPasswordResetFromAdmin,
     isConfigured,
     requirePasscode,
   } = useAuth();
@@ -17,6 +18,7 @@ export function WelcomeScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [resetCode, setResetCode] = useState('');
+  const [requestingCode, setRequestingCode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -52,6 +54,24 @@ export function WelcomeScreen() {
       </div>
     );
   }
+
+  const handleRequestResetFromAdmin = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    if (!email.trim() || !email.includes('@')) {
+      setErrorMsg('Enter your account email address first.');
+      return;
+    }
+    setRequestingCode(true);
+    try {
+      const res = await requestPasswordResetFromAdmin(email);
+      setInfoMsg(res.message);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to send reset request');
+    } finally {
+      setRequestingCode(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -216,22 +236,37 @@ export function WelcomeScreen() {
                   </div>
                 </div>
                 {mode === 'reset' && (
-                  <div>
-                    <label
-                      htmlFor="reset-code-input"
-                      className="block text-sm font-medium text-slate-700 mb-1.5"
-                    >
-                      One-Time Reset Code
-                    </label>
-                    <input
-                      id="reset-code-input"
-                      type="text"
-                      required
-                      value={resetCode}
-                      onChange={(e) => setResetCode(e.target.value.toUpperCase())}
-                      placeholder="e.g. A7K9P2M4"
-                      className="w-full px-3 py-2.5 text-sm font-mono uppercase bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
-                    />
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                      <span className="text-xs text-slate-600">
+                        Need a code? Notify the board owner.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={requestingCode}
+                        onClick={handleRequestResetFromAdmin}
+                        className="px-2.5 py-1 rounded-md bg-white border border-slate-300 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 shrink-0"
+                      >
+                        {requestingCode ? 'Sending...' : 'Request Code from Admin'}
+                      </button>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="reset-code-input"
+                        className="block text-sm font-medium text-slate-700 mb-1.5"
+                      >
+                        One-Time Reset Code
+                      </label>
+                      <input
+                        id="reset-code-input"
+                        type="text"
+                        required
+                        value={resetCode}
+                        onChange={(e) => setResetCode(e.target.value.toUpperCase())}
+                        placeholder="e.g. A7K9P2M4"
+                        className="w-full px-3 py-2.5 text-sm font-mono uppercase bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
+                      />
+                    </div>
                   </div>
                 )}
                 <div>

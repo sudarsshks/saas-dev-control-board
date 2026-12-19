@@ -146,11 +146,22 @@ interface WhiteboardElement {
   color: string;
   strokeWidth: number;
   text: string;
+  fontFamily?: string;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  fontUnderline?: boolean;
   imageUrl?: string | null;
   createdBy: string;
   createdByName: string;
   createdAt: number;
 }
+
+const FONT_FAMILIES = [
+  { label: 'Sans (Inter)', value: 'Inter, system-ui, sans-serif' },
+  { label: 'Serif (Georgia)', value: 'Georgia, Cambria, serif' },
+  { label: 'Mono (Code)', value: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+  { label: 'Handwriting', value: '"Comic Sans MS", "Segoe Print", cursive' },
+];
 
 interface WhiteboardPin {
   id: string;
@@ -270,6 +281,10 @@ export function WhiteboardPage() {
   const [eraserSize, setEraserSize] = useState<number>(24);
   const [highlighterSize, setHighlighterSize] = useState<number>(24);
   const [textFontSize, setTextFontSize] = useState<number>(20);
+  const [textFontFamily, setTextFontFamily] = useState<string>('Inter, system-ui, sans-serif');
+  const [textBold, setTextBold] = useState<boolean>(true);
+  const [textItalic, setTextItalic] = useState<boolean>(false);
+  const [textUnderline, setTextUnderline] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(0.85);
   const [expandedView, setExpandedView] = useState<boolean>(false);
   const [drawing, setDrawing] = useState(false);
@@ -289,6 +304,10 @@ export function WhiteboardPage() {
     y: number;
     value: string;
     fontSize: number;
+    fontFamily: string;
+    fontBold: boolean;
+    fontItalic: boolean;
+    fontUnderline: boolean;
     editingId?: string;
   } | null>(null);
 
@@ -417,8 +436,22 @@ export function WhiteboardPage() {
         ctx.stroke();
       } else if (el.type === 'text' && el.text) {
         const fontSize = el.height >= 12 ? el.height : 18;
-        ctx.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
+        const family = el.fontFamily || 'Inter, system-ui, sans-serif';
+        const isBold = el.fontBold ?? true;
+        const isItalic = el.fontItalic ?? false;
+        const isUnderline = el.fontUnderline ?? false;
+        ctx.font = `${isItalic ? 'italic ' : ''}${isBold ? '700 ' : '400 '}${fontSize}px ${family}`;
         ctx.fillText(el.text, el.x, el.y);
+        if (isUnderline) {
+          const metrics = ctx.measureText(el.text);
+          const underlineY = el.y + Math.max(2, Math.round(fontSize * 0.12));
+          ctx.beginPath();
+          ctx.lineWidth = Math.max(1.5, Math.round(fontSize * 0.07));
+          ctx.strokeStyle = el.color;
+          ctx.moveTo(el.x, underlineY);
+          ctx.lineTo(el.x + metrics.width, underlineY);
+          ctx.stroke();
+        }
       } else if (el.type === 'image' && el.imageUrl) {
         let img = imageCacheRef.current.get(el.imageUrl);
         if (!img) {
@@ -593,6 +626,10 @@ export function WhiteboardPage() {
     const x = inlineText.x;
     const y = inlineText.y;
     const fontSize = inlineText.fontSize;
+    const fontFamily = inlineText.fontFamily;
+    const fontBold = inlineText.fontBold;
+    const fontItalic = inlineText.fontItalic;
+    const fontUnderline = inlineText.fontUnderline;
     setInlineText(null);
 
     if (!trimmed) return;
@@ -601,9 +638,17 @@ export function WhiteboardPage() {
       if (editingId) {
         setOptimisticUpdates((prev) => ({
           ...prev,
-          [editingId]: { text: trimmed },
+          [editingId]: { text: trimmed, fontFamily, fontBold, fontItalic, fontUnderline },
         }));
-        await mUpdateElement({ sessionToken, elementId: editingId, text: trimmed });
+        await mUpdateElement({
+          sessionToken,
+          elementId: editingId,
+          text: trimmed,
+          fontFamily,
+          fontBold,
+          fontItalic,
+          fontUnderline,
+        });
         setOptimisticUpdates((prev) => {
           const next = { ...prev };
           delete next[editingId];
@@ -622,6 +667,10 @@ export function WhiteboardPage() {
           color,
           strokeWidth,
           text: trimmed,
+          fontFamily,
+          fontBold,
+          fontItalic,
+          fontUnderline,
         })) as string;
         setUndoStack((prev) => [...prev.slice(-29), savedId]);
         setSelectedElementId(savedId);
@@ -711,7 +760,16 @@ export function WhiteboardPage() {
     if (tool === 'text') {
       e.preventDefault();
       inlineOpenedAtRef.current = Date.now();
-      setInlineText({ x: pt.x, y: pt.y + textFontSize, value: '', fontSize: textFontSize });
+      setInlineText({
+        x: pt.x,
+        y: pt.y + textFontSize,
+        value: '',
+        fontSize: textFontSize,
+        fontFamily: textFontFamily,
+        fontBold: textBold,
+        fontItalic: textItalic,
+        fontUnderline: textUnderline,
+      });
       return;
     }
 
@@ -743,6 +801,10 @@ export function WhiteboardPage() {
         y: hit.y,
         value: hit.text,
         fontSize: hit.height >= 12 ? hit.height : 18,
+        fontFamily: hit.fontFamily || 'Inter, system-ui, sans-serif',
+        fontBold: hit.fontBold ?? true,
+        fontItalic: hit.fontItalic ?? false,
+        fontUnderline: hit.fontUnderline ?? false,
         editingId: hit.id,
       });
     }
@@ -1815,6 +1877,49 @@ export function WhiteboardPage() {
                     />
                   );
                 })}
+                {(() => {
+                  const selectedEl =
+                    tool === 'select' && selectedElementId
+                      ? renderedElements.find((el) => el.id === selectedElementId)
+                      : undefined;
+                  const activeColor = selectedEl ? selectedEl.color : color;
+                  return (
+                    <label
+                      className="relative h-5 w-5 rounded-full border border-slate-300 cursor-pointer overflow-hidden flex items-center justify-center bg-gradient-to-tr from-rose-400 via-amber-300 to-sky-500 hover:scale-110 transition-transform"
+                      title="Custom color picker"
+                    >
+                      <input
+                        type="color"
+                        aria-label="Custom color picker"
+                        value={activeColor}
+                        onChange={async (e) => {
+                          const c = e.target.value;
+                          setColor(c);
+                          if (selectedEl && sessionToken && canDrawOnActiveBoard) {
+                            setOptimisticUpdates((prev) => ({
+                              ...prev,
+                              [selectedEl.id]: { color: c },
+                            }));
+                            try {
+                              await mUpdateElement({
+                                sessionToken,
+                                elementId: selectedEl.id,
+                                color: c,
+                              });
+                            } finally {
+                              setOptimisticUpdates((prev) => {
+                                const next = { ...prev };
+                                delete next[selectedEl.id];
+                                return next;
+                              });
+                            }
+                          }
+                        }}
+                        className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+                      />
+                    </label>
+                  );
+                })()}
               </div>
 
               {tool === 'eraser' ? (
@@ -1864,7 +1969,66 @@ export function WhiteboardPage() {
                     ? selectedTextEl.height >= 12
                       ? selectedTextEl.height
                       : 18
-                    : textFontSize;
+                    : inlineText
+                      ? inlineText.fontSize
+                      : textFontSize;
+                  const currentFamily = selectedTextEl
+                    ? selectedTextEl.fontFamily || 'Inter, system-ui, sans-serif'
+                    : inlineText
+                      ? inlineText.fontFamily
+                      : textFontFamily;
+                  const currentBold = selectedTextEl
+                    ? selectedTextEl.fontBold ?? true
+                    : inlineText
+                      ? inlineText.fontBold
+                      : textBold;
+                  const currentItalic = selectedTextEl
+                    ? selectedTextEl.fontItalic ?? false
+                    : inlineText
+                      ? inlineText.fontItalic
+                      : textItalic;
+                  const currentUnderline = selectedTextEl
+                    ? selectedTextEl.fontUnderline ?? false
+                    : inlineText
+                      ? inlineText.fontUnderline
+                      : textUnderline;
+
+                  const applyTextStyle = async (patch: {
+                    fontFamily?: string;
+                    fontBold?: boolean;
+                    fontItalic?: boolean;
+                    fontUnderline?: boolean;
+                  }) => {
+                    if (patch.fontFamily !== undefined) setTextFontFamily(patch.fontFamily);
+                    if (patch.fontBold !== undefined) setTextBold(patch.fontBold);
+                    if (patch.fontItalic !== undefined) setTextItalic(patch.fontItalic);
+                    if (patch.fontUnderline !== undefined) setTextUnderline(patch.fontUnderline);
+                    if (inlineText) {
+                      setInlineText((prev) => (prev ? { ...prev, ...patch } : null));
+                    }
+                    if (selectedTextEl && sessionToken && canDrawOnActiveBoard) {
+                      setOptimisticUpdates((prev) => ({
+                        ...prev,
+                        [selectedTextEl.id]: {
+                          ...(prev[selectedTextEl.id] ?? {}),
+                          ...patch,
+                        },
+                      }));
+                      try {
+                        await mUpdateElement({
+                          sessionToken,
+                          elementId: selectedTextEl.id,
+                          ...patch,
+                        });
+                      } finally {
+                        setOptimisticUpdates((prev) => {
+                          const next = { ...prev };
+                          delete next[selectedTextEl.id];
+                          return next;
+                        });
+                      }
+                    }
+                  };
 
                   const applyTextSize = async (nextSize: number) => {
                     const clamped = Math.max(12, Math.min(96, nextSize));
@@ -1899,10 +2063,68 @@ export function WhiteboardPage() {
                   };
 
                   return (
-                    <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-md px-2 py-1">
-                      <span className="text-[11px] font-medium text-slate-600">Text:</span>
+                    <div className="flex items-center flex-wrap gap-1.5 bg-slate-50 border border-slate-200 rounded-md px-2 py-1">
+                      <select
+                        aria-label="Font family"
+                        value={currentFamily}
+                        onChange={(e) => applyTextStyle({ fontFamily: e.target.value })}
+                        className="px-1.5 py-0.5 text-[11px] bg-white border border-slate-200 rounded text-slate-700 focus:outline-none"
+                      >
+                        {FONT_FAMILIES.map((f) => (
+                          <option key={f.value} value={f.value}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
                       <button
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => applyTextStyle({ fontBold: !currentBold })}
+                        className={cn(
+                          'px-1.5 py-0.5 rounded border text-[11px] font-bold transition-colors',
+                          currentBold
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        )}
+                        title="Bold"
+                        aria-label="Bold"
+                      >
+                        B
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => applyTextStyle({ fontItalic: !currentItalic })}
+                        className={cn(
+                          'px-1.5 py-0.5 rounded border text-[11px] italic font-serif transition-colors',
+                          currentItalic
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        )}
+                        title="Italic"
+                        aria-label="Italic"
+                      >
+                        I
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => applyTextStyle({ fontUnderline: !currentUnderline })}
+                        className={cn(
+                          'px-1.5 py-0.5 rounded border text-[11px] underline transition-colors',
+                          currentUnderline
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        )}
+                        title="Underline"
+                        aria-label="Underline"
+                      >
+                        U
+                      </button>
+                      <div className="h-4 w-px bg-slate-200 mx-0.5" />
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => applyTextSize(currentSize - 4)}
                         className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                         title="Decrease text size"
@@ -1917,10 +2139,11 @@ export function WhiteboardPage() {
                         step={2}
                         value={currentSize}
                         onChange={(e) => applyTextSize(Number(e.target.value))}
-                        className="w-20 accent-slate-900 cursor-pointer"
+                        className="w-16 accent-slate-900 cursor-pointer"
                       />
                       <button
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => applyTextSize(currentSize + 4)}
                         className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                         title="Increase text size"
@@ -2332,9 +2555,13 @@ export function WhiteboardPage() {
                     placeholder="Type text & press Enter..."
                     style={{
                       fontSize: `${Math.round(inlineText.fontSize * zoom)}px`,
+                      fontFamily: inlineText.fontFamily,
+                      fontWeight: inlineText.fontBold ? 700 : 400,
+                      fontStyle: inlineText.fontItalic ? 'italic' : 'normal',
+                      textDecoration: inlineText.fontUnderline ? 'underline' : 'none',
                       color,
                     }}
-                    className="min-w-[180px] px-2 py-0.5 bg-white/95 border-2 border-blue-500 rounded shadow-md font-semibold focus:outline-none"
+                    className="min-w-[180px] px-2 py-0.5 bg-white/95 border-2 border-blue-500 rounded shadow-md focus:outline-none"
                   />
                   <button
                     type="button"

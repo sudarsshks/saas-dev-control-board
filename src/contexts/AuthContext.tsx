@@ -18,6 +18,7 @@ interface AuthContextValue {
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string, username: string) => Promise<void>;
   resetPasswordWithCode: (email: string, code: string, newPassword: string) => Promise<void>;
+  requestPasswordResetFromAdmin: (email: string) => Promise<{ ok: boolean; message: string }>;
   generatePasswordResetCode: (
     memberId: string
   ) => Promise<{ code: string; email: string; expiresAt: string }>;
@@ -54,6 +55,7 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
   const mSignIn = useMutation(anyApi.auth.signInWithEmail);
   const mSignUp = useMutation(anyApi.auth.signUpWithEmail);
   const mResetWithCode = useMutation(anyApi.auth.resetPasswordWithCode);
+  const mRequestResetFromAdmin = useMutation(anyApi.auth.requestPasswordResetFromAdmin);
   const mGenerateResetCode = useMutation(anyApi.auth.generatePasswordResetCode);
   const mUpgrade = useMutation(anyApi.auth.upgradeToVerifiedAccount);
   const mUpdateName = useMutation(anyApi.auth.updateDisplayName);
@@ -117,6 +119,14 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
       persistToken(res.sessionToken);
     },
     [mResetWithCode]
+  );
+
+  const requestPasswordResetFromAdmin = useCallback(
+    async (email: string) => {
+      setError(null);
+      return (await mRequestResetFromAdmin({ email })) as { ok: boolean; message: string };
+    },
+    [mRequestResetFromAdmin]
   );
 
   const generatePasswordResetCode = useCallback(
@@ -202,6 +212,7 @@ function ConfiguredAuthProvider({ children }: { children: React.ReactNode }) {
         signInWithEmail,
         signUpWithEmail,
         resetPasswordWithCode,
+        requestPasswordResetFromAdmin,
         generatePasswordResetCode,
         upgradeToVerifiedAccount,
         updateDisplayName,
@@ -239,6 +250,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             throw new Error('Convex is not configured');
           },
           resetPasswordWithCode: async () => {
+            throw new Error('Convex is not configured');
+          },
+          requestPasswordResetFromAdmin: async () => {
             throw new Error('Convex is not configured');
           },
           generatePasswordResetCode: async () => {

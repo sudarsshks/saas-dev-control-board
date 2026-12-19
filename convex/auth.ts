@@ -470,6 +470,56 @@ export const removeProfileAvatar = mutation({
   },
 });
 
+export const requestPasswordResetFromAdmin = mutation({
+  args: {
+    email: v.string(),
+  },
+  handler: async (ctx, { email }) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail.includes('@')) {
+      throw new Error('Enter a valid email address.');
+    }
+
+    const profile = await ctx.db
+      .query('profiles')
+      .withIndex('by_email', (q) => q.eq('email', normalizedEmail))
+      .unique();
+
+    if (profile && profile.isActive && profile.passwordHash) {
+      const now = Date.now();
+      const allProfiles = await ctx.db.query('profiles').collect();
+      const owners = allProfiles.filter((p) => p.role === 'owner' && p.isActive);
+      const message = `${profile.username} (${profile.email}) requested a one-time password reset code. Open Team Members → Reset Password to generate their code.`;
+
+      for (const owner of owners) {
+        const recent = await ctx.db
+          .query('notifications')
+          .withIndex('by_userId', (q) => q.eq('userId', owner._id))
+          .order('desc')
+          .take(10);
+        const alreadyRequested = recent.some(
+          (n) => !n.isRead && n.message === message && now - n.createdAt < 2 * 60 * 1000
+        );
+        if (!alreadyRequested) {
+          await ctx.db.insert('notifications', {
+            userId: owner._id,
+            title: 'Password Reset Requested',
+            message,
+            isRead: false,
+            createdAt: now,
+          });
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      message:
+        'If an active account exists for that email, a reset request notification has been sent to the board owner(s).',
+    };
+  },
+});
+
 export const generatePasswordResetCode = mutation({
   args: {
     sessionToken: v.string(),
