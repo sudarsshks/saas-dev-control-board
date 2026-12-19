@@ -325,6 +325,7 @@ export function WhiteboardPage() {
   const [convertSuccess, setConvertSuccess] = useState<string | null>(null);
 
   const [confirmClear, setConfirmClear] = useState(false);
+  const [brushHoverPos, setBrushHoverPos] = useState<Point | null>(null);
   const lastEmptyClickRef = useRef<Point | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -820,6 +821,11 @@ export function WhiteboardPage() {
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const pt = getCanvasPoint(e);
     lastPointerPosRef.current = pt;
+    if (tool === 'highlighter' || tool === 'eraser') {
+      setBrushHoverPos(pt);
+    } else if (brushHoverPos !== null) {
+      setBrushHoverPos(null);
+    }
 
     if (sessionToken && Date.now() - lastCursorSentRef.current > 180) {
       lastCursorSentRef.current = Date.now();
@@ -1973,13 +1979,13 @@ export function WhiteboardPage() {
                     type="range"
                     aria-label="Eraser size"
                     min={8}
-                    max={80}
-                    step={4}
+                    max={150}
+                    step={2}
                     value={eraserSize}
                     onChange={(e) => setEraserSize(Number(e.target.value))}
-                    className="w-20 accent-slate-900 cursor-pointer"
+                    className="w-24 accent-slate-900 cursor-pointer"
                   />
-                  <span className="text-[11px] font-mono text-slate-700 w-8 text-right">
+                  <span className="text-[11px] font-mono text-slate-700 w-10 text-right">
                     {eraserSize}px
                   </span>
                 </div>
@@ -1990,13 +1996,13 @@ export function WhiteboardPage() {
                     type="range"
                     aria-label="Highlighter size"
                     min={8}
-                    max={72}
-                    step={4}
+                    max={150}
+                    step={2}
                     value={highlighterSize}
                     onChange={(e) => setHighlighterSize(Number(e.target.value))}
-                    className="w-20 accent-slate-900 cursor-pointer"
+                    className="w-24 accent-slate-900 cursor-pointer"
                   />
-                  <span className="text-[11px] font-mono text-slate-700 w-8 text-right">
+                  <span className="text-[11px] font-mono text-slate-700 w-10 text-right">
                     {highlighterSize}px
                   </span>
                 </div>
@@ -2543,6 +2549,7 @@ export function WhiteboardPage() {
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onPointerLeave={() => setBrushHoverPos(null)}
                 onDoubleClick={handleDoubleClick}
                 style={{
                   width: `${Math.round(CANVAS_WIDTH * zoom)}px`,
@@ -2554,8 +2561,10 @@ export function WhiteboardPage() {
                     ? 'cursor-crosshair'
                     : tool === 'text'
                     ? 'cursor-text'
-                    : tool === 'eraser'
-                    ? 'cursor-cell'
+                    : tool === 'eraser' || tool === 'highlighter'
+                    ? brushHoverPos
+                      ? 'cursor-none'
+                      : 'cursor-crosshair'
                     : tool === 'select'
                     ? selectDragMode === 'resize'
                       ? 'cursor-nwse-resize'
@@ -2565,6 +2574,41 @@ export function WhiteboardPage() {
                     : 'cursor-crosshair'
                 )}
               />
+
+              {/* Brush Size Outline for Eraser & Highlighter */}
+              {(tool === 'eraser' || tool === 'highlighter') && brushHoverPos && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full flex items-center justify-center"
+                  style={{
+                    left: `${(brushHoverPos.x / CANVAS_WIDTH) * 100}%`,
+                    top: `${(brushHoverPos.y / CANVAS_HEIGHT) * 100}%`,
+                    width: `${Math.max(
+                      6,
+                      Math.round((tool === 'eraser' ? eraserSize : highlighterSize) * zoom)
+                    )}px`,
+                    height: `${Math.max(
+                      6,
+                      Math.round((tool === 'eraser' ? eraserSize : highlighterSize) * zoom)
+                    )}px`,
+                    border:
+                      tool === 'eraser'
+                        ? '1.5px dashed rgba(15, 23, 42, 0.8)'
+                        : `2px solid ${color}`,
+                    backgroundColor:
+                      tool === 'eraser'
+                        ? 'rgba(255, 255, 255, 0.35)'
+                        : 'rgba(250, 204, 21, 0.12)',
+                  }}
+                >
+                  <span
+                    className="h-1 w-1 rounded-full"
+                    style={{
+                      backgroundColor: tool === 'eraser' ? '#0f172a' : color,
+                    }}
+                  />
+                </div>
+              )}
 
               {/* Inline Textbox Overlay */}
               {inlineText && (
