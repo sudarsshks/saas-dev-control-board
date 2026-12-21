@@ -166,6 +166,7 @@ export default defineSchema({
       v.literal('highlighter'),
       v.literal('rect'),
       v.literal('circle'),
+      v.literal('line'),
       v.literal('arrow'),
       v.literal('text'),
       v.literal('image'),

@@ -8,6 +8,7 @@ import {
   ArrowUp,
   ArrowUpRight,
   Circle,
+  Compass,
   Download,
   Eraser,
   FileDown,
@@ -19,9 +20,12 @@ import {
   MapPin,
   Maximize2,
   Minimize2,
+  Minus,
   MousePointer,
   PenTool,
   Plus,
+  RotateCw,
+  Ruler,
   Square,
   Trash2,
   Type,
@@ -46,6 +50,7 @@ type Tool =
   | 'highlighter'
   | 'rect'
   | 'circle'
+  | 'line'
   | 'arrow'
   | 'text'
   | 'pin'
@@ -137,7 +142,7 @@ interface WhiteboardBoard {
 
 interface WhiteboardElement {
   id: string;
-  type: 'pen' | 'highlighter' | 'rect' | 'circle' | 'arrow' | 'text' | 'image' | 'eraser';
+  type: 'pen' | 'highlighter' | 'rect' | 'circle' | 'line' | 'arrow' | 'text' | 'image' | 'eraser';
   points: Point[];
   x: number;
   y: number;
@@ -326,6 +331,21 @@ export function WhiteboardPage() {
 
   const [confirmClear, setConfirmClear] = useState(false);
   const [brushHoverPos, setBrushHoverPos] = useState<Point | null>(null);
+  const [ruler, setRuler] = useState({
+    visible: false,
+    x: 480,
+    y: 360,
+    angle: 0,
+    length: 520,
+  });
+  const [protractor, setProtractor] = useState({
+    visible: false,
+    x: 820,
+    y: 440,
+    angle: 0,
+    radius: 170,
+  });
+  const [protractorHoverAngle, setProtractorHoverAngle] = useState<number | null>(null);
   const lastEmptyClickRef = useRef<Point | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -416,6 +436,11 @@ export function WhiteboardPage() {
         const ry = Math.abs(el.height / 2);
         ctx.beginPath();
         ctx.ellipse(cx, cy, Math.max(rx, 1), Math.max(ry, 1), 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (el.type === 'line') {
+        ctx.beginPath();
+        ctx.moveTo(el.x, el.y);
+        ctx.lineTo(el.x + el.width, el.y + el.height);
         ctx.stroke();
       } else if (el.type === 'arrow') {
         const x1 = el.x;
@@ -566,7 +591,7 @@ export function WhiteboardPage() {
           text: '',
         });
       } else if (
-        (tool === 'rect' || tool === 'circle' || tool === 'arrow') &&
+        (tool === 'rect' || tool === 'circle' || tool === 'line' || tool === 'arrow') &&
         draftStart &&
         draftEnd
       ) {
@@ -701,6 +726,68 @@ export function WhiteboardPage() {
     return undefined;
   };
 
+  const applyGeometrySnap = useCallback(
+    (pt: Point, activeTool: Tool): Point => {
+      if (activeTool !== 'pen' && activeTool !== 'highlighter' && activeTool !== 'line') {
+        setProtractorHoverAngle(null);
+        return pt;
+      }
+
+      if (ruler.visible) {
+        const rad = (ruler.angle * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const dx = pt.x - ruler.x;
+        const dy = pt.y - ruler.y;
+        const lx = dx * cos + dy * sin;
+        const ly = -dx * sin + dy * cos;
+        const halfLen = ruler.length / 2 + 16;
+        const halfH = 36;
+        if (Math.abs(lx) <= halfLen) {
+          if (Math.abs(ly - -halfH) <= 22) {
+            return {
+              x: Math.round(ruler.x + lx * cos - -halfH * sin),
+              y: Math.round(ruler.y + lx * sin + -halfH * cos),
+            };
+          }
+          if (Math.abs(ly - halfH) <= 22) {
+            return {
+              x: Math.round(ruler.x + lx * cos - halfH * sin),
+              y: Math.round(ruler.y + lx * sin + halfH * cos),
+            };
+          }
+        }
+      }
+
+      if (protractor.visible) {
+        const rad = (protractor.angle * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const dx = pt.x - protractor.x;
+        const dy = pt.y - protractor.y;
+        const lx = dx * cos + dy * sin;
+        const ly = -dx * sin + dy * cos;
+        const dist = Math.hypot(lx, ly);
+        if (ly <= 14 && Math.abs(dist - protractor.radius) <= 20) {
+          const clampedLy = Math.min(0, ly);
+          const localAngle = Math.atan2(-clampedLy, lx); // 0..PI
+          const deg = Math.round((localAngle * 180) / Math.PI);
+          setProtractorHoverAngle(deg);
+          const sx = Math.cos(localAngle) * protractor.radius;
+          const sy = -Math.sin(localAngle) * protractor.radius;
+          return {
+            x: Math.round(protractor.x + sx * cos - sy * sin),
+            y: Math.round(protractor.y + sx * sin + sy * cos),
+          };
+        }
+      }
+
+      setProtractorHoverAngle(null);
+      return pt;
+    },
+    [ruler, protractor]
+  );
+
   const handlePointerDown = async (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!sessionToken) return;
     setErrorMsg(null);
@@ -784,11 +871,12 @@ export function WhiteboardPage() {
     setSelectedElementId(null);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrawing(true);
+    const snappedPt = applyGeometrySnap(pt, tool);
     if (tool === 'pen' || tool === 'highlighter' || tool === 'eraser') {
-      setDraftPoints([pt]);
+      setDraftPoints([tool === 'eraser' ? pt : snappedPt]);
     } else {
-      setDraftStart(pt);
-      setDraftEnd(pt);
+      setDraftStart(snappedPt);
+      setDraftEnd(snappedPt);
     }
   };
 
@@ -889,10 +977,11 @@ export function WhiteboardPage() {
     }
 
     if (!drawing) return;
+    const snappedPt = applyGeometrySnap(pt, tool);
     if (tool === 'pen' || tool === 'highlighter' || tool === 'eraser') {
-      setDraftPoints((prev) => [...prev, pt]);
+      setDraftPoints((prev) => [...prev, tool === 'eraser' ? pt : snappedPt]);
     } else {
-      setDraftEnd(pt);
+      setDraftEnd(snappedPt);
     }
   };
 
@@ -1482,7 +1571,10 @@ export function WhiteboardPage() {
         createdAt: Date.now(),
       };
     } else if (
-      (currentTool === 'rect' || currentTool === 'circle' || currentTool === 'arrow') &&
+      (currentTool === 'rect' ||
+        currentTool === 'circle' ||
+        currentTool === 'line' ||
+        currentTool === 'arrow') &&
       startPt &&
       endPt
     ) {
@@ -1589,6 +1681,7 @@ export function WhiteboardPage() {
     { id: 'highlighter', label: 'Highlighter', icon: Highlighter },
     { id: 'rect', label: 'Box / Card', icon: Square },
     { id: 'circle', label: 'Circle', icon: Circle },
+    { id: 'line', label: 'Line', icon: Minus },
     { id: 'arrow', label: 'Arrow', icon: ArrowUpRight },
     { id: 'text', label: 'Text', icon: Type },
     { id: 'pin', label: 'Drop Pin', icon: MapPin },
@@ -1876,6 +1969,36 @@ export function WhiteboardPage() {
                   </button>
                 );
               })}
+
+              <div className="h-4 w-px bg-slate-200 mx-1 hidden sm:block" />
+              <button
+                type="button"
+                onClick={() => setRuler((r) => ({ ...r, visible: !r.visible }))}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors',
+                  ruler.visible
+                    ? 'bg-amber-500 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                )}
+                title="Toggle Geometry Ruler (drag, rotate & snap straight lines)"
+              >
+                <Ruler className="h-3.5 w-3.5" />
+                <span>Ruler</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setProtractor((p) => ({ ...p, visible: !p.visible }))}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors',
+                  protractor.visible
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                )}
+                title="Toggle Geometry Protractor (measure angles & snap arcs)"
+              >
+                <Compass className="h-3.5 w-3.5" />
+                <span>Protractor</span>
+              </button>
             </div>
 
             <div className="flex items-center gap-3">
@@ -2607,6 +2730,286 @@ export function WhiteboardPage() {
                       backgroundColor: tool === 'eraser' ? '#0f172a' : color,
                     }}
                   />
+                </div>
+              )}
+
+              {/* Interactive Geometry Ruler Overlay */}
+              {ruler.visible && (
+                <div
+                  style={{
+                    left: `${(ruler.x / CANVAS_WIDTH) * 100}%`,
+                    top: `${(ruler.y / CANVAS_HEIGHT) * 100}%`,
+                    width: `${Math.round(ruler.length * zoom)}px`,
+                    height: `${Math.round(72 * zoom)}px`,
+                    transform: `translate(-50%, -50%) rotate(${ruler.angle}deg)`,
+                  }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const el = e.currentTarget;
+                    el.setPointerCapture(e.pointerId);
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    const origX = ruler.x;
+                    const origY = ruler.y;
+                    const onMove = (ev: PointerEvent) => {
+                      setRuler((prev) => ({
+                        ...prev,
+                        x: Math.round(origX + (ev.clientX - startX) / zoom),
+                        y: Math.round(origY + (ev.clientY - startY) / zoom),
+                      }));
+                    };
+                    const onUp = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                  }}
+                  className="absolute z-20 select-none cursor-grab active:cursor-grabbing rounded-md border border-amber-500/70 bg-amber-50/80 backdrop-blur-[1px] shadow-md"
+                >
+                  <svg
+                    viewBox={`0 0 ${ruler.length} 72`}
+                    className="w-full h-full pointer-events-none"
+                  >
+                    {Array.from({ length: Math.floor(ruler.length / 10) + 1 }).map((_, idx) => {
+                      const xPos = idx * 10;
+                      const isMajor = idx % 4 === 0;
+                      const isMid = idx % 2 === 0;
+                      const tickH = isMajor ? 18 : isMid ? 12 : 7;
+                      return (
+                        <g key={idx}>
+                          <line
+                            x1={xPos}
+                            y1={0}
+                            x2={xPos}
+                            y2={tickH}
+                            stroke="#92400e"
+                            strokeWidth={isMajor ? 1.5 : 0.9}
+                          />
+                          <line
+                            x1={xPos}
+                            y1={72}
+                            x2={xPos}
+                            y2={72 - tickH}
+                            stroke="#92400e"
+                            strokeWidth={isMajor ? 1.5 : 0.9}
+                          />
+                          {isMajor && idx > 0 && idx < Math.floor(ruler.length / 10) && (
+                            <text
+                              x={xPos}
+                              y={30}
+                              textAnchor="middle"
+                              fontSize="10"
+                              fontWeight="600"
+                              fill="#78350f"
+                            >
+                              {idx / 4}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+                  </svg>
+
+                  {/* Ruler Controls: Angle badge, 0° reset, Rotate knob, Close */}
+                  <div
+                    className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center gap-1 bg-white/95 border border-amber-300 rounded-full px-2 py-0.5 shadow-sm text-[10px] font-medium text-amber-900"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setRuler((r) => ({ ...r, angle: 0 }))}
+                      className="hover:underline"
+                      title="Reset angle to 0°"
+                    >
+                      {Math.round(((ruler.angle % 360) + 360) % 360)}°
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const canvas = canvasRef.current;
+                        if (!canvas) return;
+                        const rect = canvas.getBoundingClientRect();
+                        const cx = rect.left + (ruler.x / CANVAS_WIDTH) * rect.width;
+                        const cy = rect.top + (ruler.y / CANVAS_HEIGHT) * rect.height;
+                        const onMove = (ev: PointerEvent) => {
+                          const deg = (Math.atan2(ev.clientY - cy, ev.clientX - cx) * 180) / Math.PI;
+                          setRuler((prev) => ({ ...prev, angle: Math.round(deg) }));
+                        };
+                        const onUp = () => {
+                          window.removeEventListener('pointermove', onMove);
+                          window.removeEventListener('pointerup', onUp);
+                        };
+                        window.addEventListener('pointermove', onMove);
+                        window.addEventListener('pointerup', onUp);
+                      }}
+                      className="p-0.5 rounded-full hover:bg-amber-100 cursor-ew-resize"
+                      title="Drag to rotate ruler"
+                    >
+                      <RotateCw className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRuler((r) => ({ ...r, visible: false }))}
+                      className="p-0.5 rounded-full hover:bg-amber-100 text-amber-700"
+                      title="Hide ruler"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Interactive Geometry Protractor Overlay */}
+              {protractor.visible && (
+                <div
+                  style={{
+                    left: `${(protractor.x / CANVAS_WIDTH) * 100}%`,
+                    top: `${(protractor.y / CANVAS_HEIGHT) * 100}%`,
+                    width: `${Math.round(protractor.radius * 2 * zoom)}px`,
+                    height: `${Math.round(protractor.radius * zoom)}px`,
+                    transformOrigin: '50% 100%',
+                    transform: `translate(-50%, -100%) rotate(${protractor.angle}deg)`,
+                  }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const el = e.currentTarget;
+                    el.setPointerCapture(e.pointerId);
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    const origX = protractor.x;
+                    const origY = protractor.y;
+                    const onMove = (ev: PointerEvent) => {
+                      setProtractor((prev) => ({
+                        ...prev,
+                        x: Math.round(origX + (ev.clientX - startX) / zoom),
+                        y: Math.round(origY + (ev.clientY - startY) / zoom),
+                      }));
+                    };
+                    const onUp = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                  }}
+                  className="absolute z-20 select-none cursor-grab active:cursor-grabbing"
+                >
+                  <svg
+                    viewBox={`0 0 ${protractor.radius * 2} ${protractor.radius}`}
+                    className="w-full h-full pointer-events-none drop-shadow-sm"
+                  >
+                    <path
+                      d={`M 0 ${protractor.radius} A ${protractor.radius} ${protractor.radius} 0 0 1 ${
+                        protractor.radius * 2
+                      } ${protractor.radius} Z`}
+                      fill="rgba(224, 231, 255, 0.55)"
+                      stroke="#4338ca"
+                      strokeWidth="2"
+                    />
+                    <path
+                      d={`M ${protractor.radius * 0.45} ${protractor.radius} A ${
+                        protractor.radius * 0.55
+                      } ${protractor.radius * 0.55} 0 0 1 ${protractor.radius * 1.55} ${
+                        protractor.radius
+                      }`}
+                      fill="none"
+                      stroke="rgba(67, 56, 202, 0.35)"
+                      strokeWidth="1"
+                    />
+                    {Array.from({ length: 37 }).map((_, idx) => {
+                      const deg = idx * 5;
+                      const rad = (deg * Math.PI) / 180;
+                      const rOut = protractor.radius;
+                      const isMajor = deg % 30 === 0;
+                      const isMid = deg % 10 === 0;
+                      const rIn = rOut - (isMajor ? 18 : isMid ? 12 : 7);
+                      const cx = protractor.radius;
+                      const cy = protractor.radius;
+                      const x1 = cx + Math.cos(rad) * rOut;
+                      const y1 = cy - Math.sin(rad) * rOut;
+                      const x2 = cx + Math.cos(rad) * rIn;
+                      const y2 = cy - Math.sin(rad) * rIn;
+                      const lx = cx + Math.cos(rad) * (rOut - 28);
+                      const ly = cy - Math.sin(rad) * (rOut - 28);
+                      return (
+                        <g key={deg}>
+                          <line
+                            x1={x1}
+                            y1={y1}
+                            x2={x2}
+                            y2={y2}
+                            stroke="#312e81"
+                            strokeWidth={isMajor ? 1.5 : 0.8}
+                          />
+                          {isMajor && deg > 0 && deg < 180 && (
+                            <text
+                              x={lx}
+                              y={ly + 3}
+                              textAnchor="middle"
+                              fontSize="10"
+                              fontWeight="600"
+                              fill="#312e81"
+                            >
+                              {deg}°
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+                    <circle cx={protractor.radius} cy={protractor.radius} r="4" fill="#4338ca" />
+                  </svg>
+
+                  {/* Protractor Controls */}
+                  <div
+                    className="absolute left-1/2 bottom-2 -translate-x-1/2 flex items-center gap-1 bg-white/95 border border-indigo-300 rounded-full px-2 py-0.5 shadow-sm text-[10px] font-medium text-indigo-900"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setProtractor((p) => ({ ...p, angle: 0 }))}
+                      className="hover:underline"
+                      title="Reset baseline angle to 0°"
+                    >
+                      {protractorHoverAngle !== null
+                        ? `Arc: ${protractorHoverAngle}°`
+                        : `${Math.round(((protractor.angle % 360) + 360) % 360)}°`}
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const canvas = canvasRef.current;
+                        if (!canvas) return;
+                        const rect = canvas.getBoundingClientRect();
+                        const cx = rect.left + (protractor.x / CANVAS_WIDTH) * rect.width;
+                        const cy = rect.top + (protractor.y / CANVAS_HEIGHT) * rect.height;
+                        const onMove = (ev: PointerEvent) => {
+                          const deg = (Math.atan2(ev.clientY - cy, ev.clientX - cx) * 180) / Math.PI;
+                          setProtractor((prev) => ({ ...prev, angle: Math.round(deg) }));
+                        };
+                        const onUp = () => {
+                          window.removeEventListener('pointermove', onMove);
+                          window.removeEventListener('pointerup', onUp);
+                        };
+                        window.addEventListener('pointermove', onMove);
+                        window.addEventListener('pointerup', onUp);
+                      }}
+                      className="p-0.5 rounded-full hover:bg-indigo-100 cursor-ew-resize"
+                      title="Drag to rotate protractor"
+                    >
+                      <RotateCw className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProtractor((p) => ({ ...p, visible: false }))}
+                      className="p-0.5 rounded-full hover:bg-indigo-100 text-indigo-700"
+                      title="Hide protractor"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
               )}
 

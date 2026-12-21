@@ -533,6 +533,7 @@ export const addElement = mutation({
       v.literal('highlighter'),
       v.literal('rect'),
       v.literal('circle'),
+      v.literal('line'),
       v.literal('arrow'),
       v.literal('text'),
       v.literal('image'),
