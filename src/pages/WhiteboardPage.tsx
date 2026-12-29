@@ -245,6 +245,99 @@ const CANVAS_HEIGHT = 1500;
 const MIN_ZOOM = 0.4;
 const MAX_ZOOM = 2.5;
 
+function distPointToSegment(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(p.x - a.x, p.y - a.y);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function erasePathFromStroke(
+  strokePoints: Point[],
+  eraserPoints: Point[],
+  radius: number
+): { changed: boolean; segments: Point[][] } {
+  if (strokePoints.length === 0 || eraserPoints.length === 0) {
+    return { changed: false, segments: [strokePoints] };
+  }
+
+  let eMinX = Infinity,
+    eMinY = Infinity,
+    eMaxX = -Infinity,
+    eMaxY = -Infinity;
+  for (const ep of eraserPoints) {
+    if (ep.x < eMinX) eMinX = ep.x;
+    if (ep.y < eMinY) eMinY = ep.y;
+    if (ep.x > eMaxX) eMaxX = ep.x;
+    if (ep.y > eMaxY) eMaxY = ep.y;
+  }
+  const pad = radius + 8;
+  const sOverlaps = strokePoints.some(
+    (sp) =>
+      sp.x >= eMinX - pad && sp.x <= eMaxX + pad && sp.y >= eMinY - pad && sp.y <= eMaxY + pad
+  );
+  if (!sOverlaps && strokePoints.length < 2) {
+    return { changed: false, segments: [strokePoints] };
+  }
+
+  // Densify stroke segments so long straight strokes split accurately at the eraser edge
+  const dense: Point[] = [strokePoints[0]];
+  for (let i = 1; i < strokePoints.length; i++) {
+    const a = strokePoints[i - 1];
+    const b = strokePoints[i];
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    const steps = Math.max(1, Math.ceil(d / 6));
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      dense.push({
+        x: Math.round(a.x + (b.x - a.x) * t),
+        y: Math.round(a.y + (b.y - a.y) * t),
+      });
+    }
+  }
+
+  const isErased = (pt: Point): boolean => {
+    if (pt.x < eMinX - pad || pt.x > eMaxX + pad || pt.y < eMinY - pad || pt.y > eMaxY + pad) {
+      return false;
+    }
+    if (eraserPoints.length === 1) {
+      return Math.hypot(pt.x - eraserPoints[0].x, pt.y - eraserPoints[0].y) <= radius;
+    }
+    for (let i = 1; i < eraserPoints.length; i++) {
+      if (distPointToSegment(pt, eraserPoints[i - 1], eraserPoints[i]) <= radius) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let changed = false;
+  const segments: Point[][] = [];
+  let current: Point[] = [];
+
+  for (const pt of dense) {
+    if (isErased(pt)) {
+      changed = true;
+      if (current.length >= 2) {
+        segments.push(current);
+      }
+      current = [];
+    } else {
+      const prev = current[current.length - 1];
+      if (!prev || prev.x !== pt.x || prev.y !== pt.y) {
+        current.push(pt);
+      }
+    }
+  }
+  if (current.length >= 2) {
+    segments.push(current);
+  }
+
+  return { changed, segments };
+}
+
 export function WhiteboardPage() {
   const { sessionToken, profile } = useAuth();
   const { createIssue, profiles, activeProjectId } = useBoard();
@@ -1720,21 +1813,77 @@ export function WhiteboardPage() {
     setDraftStart(null);
     setDraftEnd(null);
 
+    if (currentTool === 'eraser' && currentPoints.length > 0) {
+      const eraserPath =
+        currentPoints.length === 1 ? [currentPoints[0], currentPoints[0]] : currentPoints;
+      const baseRadius = eraserSize / 2;
+
+      for (const el of renderedElements) {
+        if (el.type === 'pen' || el.type === 'highlighter') {
+          const hitRadius = baseRadius + Math.max(2, el.strokeWidth * 0.35);
+          const { changed, segments } = erasePathFromStroke(el.points, eraserPath, hitRadius);
+          if (!changed) continue;
+
+          if (segments.length === 0) {
+            mDeleteElement({ sessionToken, elementId: el.id }).catch(() => {});
+          } else {
+            const firstSeg = segments[0];
+            setOptimisticUpdates((prev) => ({
+              ...prev,
+              [el.id]: { points: firstSeg },
+            }));
+            mUpdateElement({
+              sessionToken,
+              elementId: el.id,
+              points: firstSeg,
+            })
+              .catch(() => {})
+              .finally(() => {
+                setOptimisticUpdates((prev) => {
+                  const next = { ...prev };
+                  delete next[el.id];
+                  return next;
+                });
+              });
+
+            for (const extraSeg of segments.slice(1)) {
+              mAddElement({
+                sessionToken,
+                ...(activeProjectId ? { projectId: activeProjectId } : {}),
+                ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
+                type: el.type,
+                points: extraSeg,
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+                color: el.color,
+                strokeWidth: el.strokeWidth,
+              }).catch(() => {});
+            }
+          }
+        } else if (el.type === 'eraser') {
+          const { changed } = erasePathFromStroke(el.points, eraserPath, baseRadius + 4);
+          if (changed) {
+            mDeleteElement({ sessionToken, elementId: el.id }).catch(() => {});
+          }
+        }
+      }
+      return;
+    }
+
     const tempId = `pending-${Date.now()}-${Math.random()}`;
     let pendingEl: WhiteboardElement | null = null;
 
     if (
-      (currentTool === 'pen' || currentTool === 'highlighter' || currentTool === 'eraser') &&
+      (currentTool === 'pen' || currentTool === 'highlighter') &&
       currentPoints.length > 0
     ) {
       let pointsToSave =
         currentPoints.length === 1 ? [currentPoints[0], currentPoints[0]] : currentPoints;
       let strokeToSave =
-        currentTool === 'eraser'
-          ? eraserSize
-          : currentTool === 'highlighter'
-          ? highlighterSize
-          : strokeWidth;
+        currentTool === 'highlighter' ? highlighterSize : strokeWidth;
 
       // Auto-highlight entire textbox when clicking on text with Highlighter
       if (currentTool === 'highlighter') {
@@ -2800,18 +2949,19 @@ export function WhiteboardPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          if (isActive && canDrawOnActiveBoard) {
-                            setEditingPageId(pg.id ?? '__page1__');
-                            setEditingPageTitle(pg.title);
-                          } else {
-                            setSelectedPageId(pg.id);
-                            setSelectedElementId(null);
-                            setInlineText(null);
-                          }
+                          setSelectedPageId(pg.id);
+                          setSelectedElementId(null);
+                          setInlineText(null);
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          if (!canDrawOnActiveBoard) return;
+                          setEditingPageId(pg.id ?? '__page1__');
+                          setEditingPageTitle(pg.title);
                         }}
                         title={
-                          isActive && canDrawOnActiveBoard
-                            ? 'Click to rename page'
+                          canDrawOnActiveBoard
+                            ? `Click to switch, double-click to rename "${pg.title}"`
                             : `Switch to ${pg.title}`
                         }
                       >
@@ -3539,196 +3689,6 @@ export function WhiteboardPage() {
                       onClick={() => setProtractor((p) => ({ ...p, visible: false }))}
                       className="p-0.5 rounded-full hover:bg-indigo-100 text-indigo-700"
                       title="Hide protractor"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Interactive Geometry Compass Overlay */}
-              {compass.visible && (
-                <div
-                  style={{
-                    left: `${((compass.x - compass.radius) / CANVAS_WIDTH) * 100}%`,
-                    top: `${((compass.y - compass.radius) / CANVAS_HEIGHT) * 100}%`,
-                    width: `${((compass.radius * 2) / CANVAS_WIDTH) * 100}%`,
-                    height: `${((compass.radius * 2) / CANVAS_HEIGHT) * 100}%`,
-                  }}
-                  className="absolute z-20 select-none pointer-events-none"
-                >
-                  <svg
-                    viewBox={`0 0 ${compass.radius * 2} ${compass.radius * 2}`}
-                    className="w-full h-full overflow-visible"
-                  >
-                    <circle
-                      cx={compass.radius}
-                      cy={compass.radius}
-                      r={compass.radius}
-                      fill="none"
-                      stroke="#10b981"
-                      strokeWidth="1.5"
-                      strokeDasharray="6 4"
-                      opacity="0.85"
-                    />
-                    {(() => {
-                      const rad = (compass.angle * Math.PI) / 180;
-                      const tipX = compass.radius + Math.cos(rad) * compass.radius;
-                      const tipY = compass.radius + Math.sin(rad) * compass.radius;
-                      return (
-                        <>
-                          <line
-                            x1={compass.radius}
-                            y1={compass.radius}
-                            x2={tipX}
-                            y2={tipY}
-                            stroke="#047857"
-                            strokeWidth="2.5"
-                          />
-                          <circle cx={tipX} cy={tipY} r="7" fill="#10b981" stroke="#ffffff" strokeWidth="2" />
-                        </>
-                      );
-                    })()}
-                    <circle
-                      cx={compass.radius}
-                      cy={compass.radius}
-                      r="8"
-                      fill="#065f46"
-                      stroke="#ffffff"
-                      strokeWidth="2"
-                    />
-                  </svg>
-
-                  {/* Center Needle Drag Handle */}
-                  <div
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      const canvas = canvasRef.current;
-                      if (!canvas) return;
-                      const rect = canvas.getBoundingClientRect();
-                      const startX = e.clientX;
-                      const startY = e.clientY;
-                      const origX = compass.x;
-                      const origY = compass.y;
-                      const onMove = (ev: PointerEvent) => {
-                        const dx = ((ev.clientX - startX) / rect.width) * CANVAS_WIDTH;
-                        const dy = ((ev.clientY - startY) / rect.height) * CANVAS_HEIGHT;
-                        setCompass((c) => ({
-                          ...c,
-                          x: Math.max(40, Math.min(CANVAS_WIDTH - 40, Math.round(origX + dx))),
-                          y: Math.max(40, Math.min(CANVAS_HEIGHT - 40, Math.round(origY + dy))),
-                        }));
-                      };
-                      const onUp = () => {
-                        window.removeEventListener('pointermove', onMove);
-                        window.removeEventListener('pointerup', onUp);
-                      };
-                      window.addEventListener('pointermove', onMove);
-                      window.addEventListener('pointerup', onUp);
-                    }}
-                    style={{ left: '50%', top: '50%', transform: 'translate(-50%, -50%)' }}
-                    className="absolute w-7 h-7 rounded-full cursor-move pointer-events-auto"
-                    title="Drag compass center needle"
-                  />
-
-                  {/* Outer Pencil Tip Drag Handle */}
-                  <div
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      const canvas = canvasRef.current;
-                      if (!canvas) return;
-                      const rect = canvas.getBoundingClientRect();
-                      const cx = rect.left + (compass.x / CANVAS_WIDTH) * rect.width;
-                      const cy = rect.top + (compass.y / CANVAS_HEIGHT) * rect.height;
-                      const onMove = (ev: PointerEvent) => {
-                        const dx = ((ev.clientX - cx) / rect.width) * CANVAS_WIDTH;
-                        const dy = ((ev.clientY - cy) / rect.height) * CANVAS_HEIGHT;
-                        const newR = Math.max(20, Math.min(500, Math.round(Math.hypot(dx, dy))));
-                        const newAngle = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
-                        setCompass((c) => ({ ...c, radius: newR, angle: newAngle }));
-                      };
-                      const onUp = () => {
-                        window.removeEventListener('pointermove', onMove);
-                        window.removeEventListener('pointerup', onUp);
-                      };
-                      window.addEventListener('pointermove', onMove);
-                      window.addEventListener('pointerup', onUp);
-                    }}
-                    style={{
-                      left: `${50 + Math.cos((compass.angle * Math.PI) / 180) * 50}%`,
-                      top: `${50 + Math.sin((compass.angle * Math.PI) / 180) * 50}%`,
-                      transform: 'translate(-50%, -50%)',
-                    }}
-                    className="absolute w-7 h-7 rounded-full cursor-crosshair pointer-events-auto"
-                    title="Drag to resize radius & rotate compass arm"
-                  />
-
-                  {/* Compass Control Pill */}
-                  <div
-                    style={{ left: '50%', top: 'calc(50% + 18px)', transform: 'translateX(-50%)' }}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute pointer-events-auto flex items-center gap-1 bg-white/95 border border-emerald-300 rounded-full px-2.5 py-0.5 shadow-sm text-[10px] font-medium text-emerald-950 whitespace-nowrap"
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCompass((c) => ({ ...c, radius: Math.max(20, c.radius - 10) }))
-                      }
-                      className="px-1 rounded hover:bg-emerald-100"
-                      title="Decrease radius"
-                    >
-                      −
-                    </button>
-                    <span className="font-semibold">r: {compass.radius}px</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCompass((c) => ({ ...c, radius: Math.min(500, c.radius + 10) }))
-                      }
-                      className="px-1 rounded hover:bg-emerald-100"
-                      title="Increase radius"
-                    >
-                      +
-                    </button>
-                    {canDrawOnActiveBoard && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!sessionToken) return;
-                          try {
-                            const savedId = (await mAddElement({
-                              sessionToken,
-                              ...(activeProjectId ? { projectId: activeProjectId } : {}),
-          ...(queryBoardId ? { boardId: queryBoardId } : {}),
-                              ...(activePageIdForMutations
-                                ? { pageId: activePageIdForMutations }
-                                : {}),
-                              type: 'circle',
-                              x: Math.round(compass.x - compass.radius),
-                              y: Math.round(compass.y - compass.radius),
-                              width: Math.round(compass.radius * 2),
-                              height: Math.round(compass.radius * 2),
-                              color,
-                              strokeWidth,
-                            })) as string;
-                            setUndoStack((prev) => [...prev.slice(-29), savedId]);
-                          } catch (err) {
-                            setErrorMsg(
-                              err instanceof Error ? err.message : 'Failed to draw compass circle'
-                            );
-                          }
-                        }}
-                        className="ml-0.5 px-1.5 py-0.5 rounded-full bg-emerald-600 text-white hover:bg-emerald-700"
-                        title="Draw full circle on canvas"
-                      >
-                        Draw Circle
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setCompass((c) => ({ ...c, visible: false }))}
-                      className="p-0.5 rounded-full hover:bg-emerald-100 text-emerald-700"
-                      title="Hide compass"
                     >
                       <X className="h-3 w-3" />
                     </button>
