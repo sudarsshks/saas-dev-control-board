@@ -175,6 +175,10 @@ export const getBoardData = query({
       attachmentCounts.set(a.issueId, (attachmentCounts.get(a.issueId) ?? 0) + 1);
     }
 
+    const allProjects = await ctx.db.query('projects').collect();
+    const projectMap = new Map(allProjects.map((p) => [p._id, p]));
+    const issueMap = new Map(allIssues.map((i) => [i._id, i]));
+
     const notifications = await ctx.db
       .query('notifications')
       .withIndex('by_userId', (q) => q.eq('userId', caller._id))
@@ -195,14 +199,25 @@ export const getBoardData = query({
         accepted_at: inv.acceptedAt ? new Date(inv.acceptedAt).toISOString() : null,
         created_at: new Date(inv.createdAt).toISOString(),
       })),
-      notifications: notifications.map((n) => ({
-        id: n._id,
-        title: n.title,
-        message: n.message,
-        issue_id: n.issueId ?? null,
-        is_read: n.isRead,
-        created_at: new Date(n.createdAt).toISOString(),
-      })),
+      notifications: notifications.map((n) => {
+        const linkedIssue = n.issueId ? issueMap.get(n.issueId) : undefined;
+        const resolvedProjId = linkedIssue
+          ? linkedIssue.projectId ?? defaultProject?._id ?? null
+          : null;
+        const resolvedProjName = resolvedProjId
+          ? projectMap.get(resolvedProjId)?.name ?? null
+          : null;
+        return {
+          id: n._id,
+          title: n.title,
+          message: n.message,
+          issue_id: n.issueId ?? null,
+          project_id: resolvedProjId,
+          project_name: resolvedProjName,
+          is_read: n.isRead,
+          created_at: new Date(n.createdAt).toISOString(),
+        };
+      }),
     };
   },
 });

@@ -27,8 +27,15 @@ export function Header({
   onSelectUrgentFilter,
   onSelectIssue,
 }: HeaderProps) {
-  const { issues, notifications, realtimeStatus, markNotificationRead, markAllNotificationsRead } =
-    useBoard();
+  const {
+    issues,
+    notifications,
+    realtimeStatus,
+    markNotificationRead,
+    markAllNotificationsRead,
+    activeProjectId,
+    selectProject,
+  } = useBoard();
   const [notifOpen, setNotifOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -223,7 +230,9 @@ export function Header({
                         type="button"
                         onClick={async () => {
                           if (!n.is_read) await markNotificationRead(n.id);
-                          if (n.issue_id) {
+                          if (n.project_id && n.project_id !== activeProjectId) {
+                            selectProject(n.project_id);
+                          } else if (n.issue_id) {
                             const target = issues.find((i) => i.id === n.issue_id);
                             if (target) onSelectIssue(target);
                           }
@@ -236,6 +245,9 @@ export function Header({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-slate-900">
+                            {n.project_name && (
+                              <span className="text-blue-600 mr-1">[{n.project_name}]</span>
+                            )}
                             {n.title}
                           </span>
                           <span className="text-[10px] text-slate-400">

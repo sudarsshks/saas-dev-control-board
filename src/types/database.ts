@@ -77,6 +77,8 @@ export interface AppNotification {
   title: string;
   message: string;
   issue_id: string | null;
+  project_id?: string | null;
+  project_name?: string | null;
   is_read: boolean;
   created_at: string;
 }
