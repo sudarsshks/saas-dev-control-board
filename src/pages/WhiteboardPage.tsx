@@ -57,7 +57,30 @@ type Tool =
   | 'eraser';
 type PinColor = 'amber' | 'red' | 'blue' | 'emerald';
 type SelectedBoardTarget = null | 'default-team' | string;
-type PaperType = 'dot' | 'lined' | 'unruled' | 'grid' | 'chequered' | 'observation';
+type PaperType = 'dot' | 'lined' | 'unruled' | 'grid' | 'graph' | 'chequered' | 'observation';
+
+interface GraphScaleConfig {
+  majorStep: number;
+  subdivisions: number;
+  unitLabel: string;
+  colorScheme: 'green' | 'blue' | 'slate';
+}
+
+const DEFAULT_GRAPH_SCALE: GraphScaleConfig = {
+  majorStep: 100,
+  subdivisions: 5,
+  unitLabel: '1 sq = 1 unit',
+  colorScheme: 'green',
+};
+
+const GRAPH_COLOR_PALETTES: Record<
+  GraphScaleConfig['colorScheme'],
+  { major: string; minor: string; label: string }
+> = {
+  green: { major: '#86efac', minor: '#dcfce7', label: 'Classic Green' },
+  blue: { major: '#93c5fd', minor: '#dbeafe', label: 'Blueprint Blue' },
+  slate: { major: '#cbd5e1', minor: '#f1f5f9', label: 'Neutral Slate' },
+};
 
 interface WhiteboardPageInfo {
   id: string | null;
@@ -70,12 +93,17 @@ const PAPER_TYPES: { id: PaperType; label: string; subtitle: string }[] = [
   { id: 'lined', label: 'Ruled (Margin)', subtitle: 'Horizontal lines + left margin' },
   { id: 'dot', label: 'Dot Grid', subtitle: 'Mixed notes and sketches' },
   { id: 'grid', label: 'Square / Grid', subtitle: 'Diagrams and wireframes' },
+  { id: 'graph', label: 'Graph Paper', subtitle: 'Programmable major + minor grid' },
   { id: 'unruled', label: 'Unruled / Blank', subtitle: 'Freeform clean sheet' },
   { id: 'chequered', label: 'Chequered', subtitle: 'Subtle checkered pattern' },
   { id: 'observation', label: 'Observation', subtitle: 'Blank left + ruled right' },
 ];
 
-function getPaperBackgroundStyle(paperType: PaperType, zoom: number): React.CSSProperties {
+function getPaperBackgroundStyle(
+  paperType: PaperType,
+  zoom: number,
+  graphScale: GraphScaleConfig = DEFAULT_GRAPH_SCALE
+): React.CSSProperties {
   const step = Math.round(28 * zoom);
   switch (paperType) {
     case 'lined': {
@@ -92,6 +120,22 @@ function getPaperBackgroundStyle(paperType: PaperType, zoom: number): React.CSSP
         backgroundImage: `linear-gradient(to right, #e2e8f0 1px, transparent 1px), linear-gradient(to bottom, #e2e8f0 1px, transparent 1px)`,
         backgroundSize: `${step}px ${step}px`,
       };
+    case 'graph': {
+      const majorPx = Math.max(20, Math.round(graphScale.majorStep * zoom));
+      const subs = Math.max(2, Math.min(10, graphScale.subdivisions));
+      const minorPx = Math.max(4, majorPx / subs);
+      const palette = GRAPH_COLOR_PALETTES[graphScale.colorScheme] ?? GRAPH_COLOR_PALETTES.green;
+      return {
+        backgroundColor: '#ffffff',
+        backgroundImage: [
+          `linear-gradient(to right, ${palette.major} 1.5px, transparent 1.5px)`,
+          `linear-gradient(to bottom, ${palette.major} 1.5px, transparent 1.5px)`,
+          `linear-gradient(to right, ${palette.minor} 1px, transparent 1px)`,
+          `linear-gradient(to bottom, ${palette.minor} 1px, transparent 1px)`,
+        ].join(', '),
+        backgroundSize: `${majorPx}px ${majorPx}px, ${majorPx}px ${majorPx}px, ${minorPx}px ${minorPx}px, ${minorPx}px ${minorPx}px`,
+      };
+    }
     case 'chequered':
       return {
         backgroundColor: '#ffffff',
@@ -203,7 +247,7 @@ const MAX_ZOOM = 2.5;
 
 export function WhiteboardPage() {
   const { sessionToken, profile } = useAuth();
-  const { createIssue, profiles } = useBoard();
+  const { createIssue, profiles, activeProjectId } = useBoard();
   const convex = useConvex();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
@@ -211,6 +255,7 @@ export function WhiteboardPage() {
   const lastCursorSentRef = useRef<number>(0);
   const lastPointerPosRef = useRef<Point>({ x: 160, y: 160 });
   const copiedElementRef = useRef<WhiteboardElement | null>(null);
+  const preferInternalCopyRef = useRef<boolean>(false);
   const uploadImageFileRef = useRef<((file: File, targetPos?: Point) => Promise<void>) | null>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const [imageTick, setImageTick] = useState(0);
@@ -218,9 +263,26 @@ export function WhiteboardPage() {
 
   const [selectedTarget, setSelectedTarget] = useState<SelectedBoardTarget>(null);
   const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
-  const [addPageModalOpen, setAddPageModalOpen] = useState(false);
-  const [newPagePaperType, setNewPagePaperType] = useState<PaperType>('lined');
-  const [newPageTitle, setNewPageTitle] = useState('');
+  const [editingPageId, setEditingPageId] = useState<string | null | undefined>(undefined);
+  const [editingPageTitle, setEditingPageTitle] = useState('');
+  const [graphScale, setGraphScale] = useState<GraphScaleConfig>(() => {
+    try {
+      const saved = localStorage.getItem('whitespace_graph_scale');
+      if (saved) {
+        return { ...DEFAULT_GRAPH_SCALE, ...JSON.parse(saved) };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_GRAPH_SCALE;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('whitespace_graph_scale', JSON.stringify(graphScale));
+    } catch {
+      // ignore storage errors
+    }
+  }, [graphScale]);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [pdfArrangedPages, setPdfArrangedPages] = useState<
     { id: string | null; title: string; paperType: PaperType; included: boolean }[]
@@ -231,10 +293,17 @@ export function WhiteboardPage() {
   const [newBoardKind, setNewBoardKind] = useState<'team' | 'personal'>('team');
   const [newBoardAllowEdit, setNewBoardAllowEdit] = useState(false);
 
+  useEffect(() => {
+    setSelectedTarget(null);
+    setSelectedPageId(null);
+  }, [activeProjectId]);
+
   const boards =
     (useQuery(
       anyApi.whiteboard.listBoards,
-      sessionToken ? { sessionToken } : 'skip'
+      sessionToken
+        ? { sessionToken, ...(activeProjectId ? { projectId: activeProjectId } : {}) }
+        : 'skip'
     ) as WhiteboardBoard[] | undefined) ?? [];
 
   const activeBoard: WhiteboardBoard | null =
@@ -250,6 +319,7 @@ export function WhiteboardPage() {
     sessionToken && selectedTarget !== null && (isDefaultTeam || queryBoardId)
       ? {
           sessionToken,
+          ...(activeProjectId ? { projectId: activeProjectId } : {}),
           ...(queryBoardId ? { boardId: queryBoardId } : {}),
           ...(selectedPageId ? { pageId: selectedPageId } : {}),
         }
@@ -269,6 +339,7 @@ export function WhiteboardPage() {
   const mDeleteBoard = useMutation(anyApi.whiteboard.deletePersonalBoard);
   const mAddPage = useMutation(anyApi.whiteboard.addPage);
   const mUpdatePagePaperType = useMutation(anyApi.whiteboard.updatePagePaperType);
+  const mRenamePage = useMutation(anyApi.whiteboard.renamePage);
   const mDeletePage = useMutation(anyApi.whiteboard.deletePage);
   const mAddElement = useMutation(anyApi.whiteboard.addElement);
   const mUpdateElement = useMutation(anyApi.whiteboard.updateElement);
@@ -346,6 +417,13 @@ export function WhiteboardPage() {
     radius: 170,
   });
   const [protractorHoverAngle, setProtractorHoverAngle] = useState<number | null>(null);
+  const [compass, setCompass] = useState({
+    visible: false,
+    x: 640,
+    y: 420,
+    radius: 140,
+    angle: -35,
+  });
   const lastEmptyClickRef = useRef<Point | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -685,6 +763,7 @@ export function WhiteboardPage() {
       } else {
         const savedId = (await mAddElement({
           sessionToken,
+          ...(activeProjectId ? { projectId: activeProjectId } : {}),
           ...(queryBoardId ? { boardId: queryBoardId } : {}),
           ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
           type: 'text',
@@ -782,10 +861,23 @@ export function WhiteboardPage() {
         }
       }
 
+      if (compass.visible) {
+        const dx = pt.x - compass.x;
+        const dy = pt.y - compass.y;
+        const dist = Math.hypot(dx, dy);
+        if (Math.abs(dist - compass.radius) <= 24 && dist > 1) {
+          const ang = Math.atan2(dy, dx);
+          return {
+            x: Math.round(compass.x + Math.cos(ang) * compass.radius),
+            y: Math.round(compass.y + Math.sin(ang) * compass.radius),
+          };
+        }
+      }
+
       setProtractorHoverAngle(null);
       return pt;
     },
-    [ruler, protractor]
+    [ruler, protractor, compass]
   );
 
   const handlePointerDown = async (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -919,7 +1011,8 @@ export function WhiteboardPage() {
       lastCursorSentRef.current = Date.now();
       mUpdateCursor({
         sessionToken,
-        ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
         x: pt.x,
         y: pt.y,
       }).catch(() => {});
@@ -1041,6 +1134,7 @@ export function WhiteboardPage() {
         const sel = renderedElements.find((el) => el.id === selectedElementId);
         if (!sel || sel.type === 'eraser') return;
         copiedElementRef.current = sel;
+        preferInternalCopyRef.current = true;
         if (sel.type === 'text' && sel.text) {
           navigator.clipboard?.writeText(sel.text).catch(() => {});
         }
@@ -1068,6 +1162,67 @@ export function WhiteboardPage() {
         return;
       }
 
+      const copied = copiedElementRef.current;
+
+      if (preferInternalCopyRef.current && copied && copied.type !== 'eraser') {
+        e.preventDefault();
+        if (copied.type === 'image') {
+          if (copied.imageUrl) {
+            try {
+              const res = await fetch(copied.imageUrl);
+              const blob = await res.blob();
+              const file = new File([blob], 'copied-image.png', {
+                type: blob.type || 'image/png',
+              });
+              await uploadImageFileRef.current?.(file, {
+                x: copied.x + 30,
+                y: copied.y + 30,
+              });
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : 'Failed to paste image');
+            }
+          }
+          return;
+        }
+        try {
+          const id = (await mAddElement({
+            sessionToken,
+            ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
+            ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
+            type: copied.type,
+            ...(copied.points.length > 0
+              ? { points: copied.points.map((p) => ({ x: p.x + 30, y: p.y + 30 })) }
+              : {}),
+            x: copied.x + 30,
+            y: copied.y + 30,
+            width: copied.width,
+            height: copied.height,
+            color: copied.color,
+            strokeWidth: copied.strokeWidth,
+            ...(copied.text ? { text: copied.text } : {}),
+            ...(copied.fontFamily ? { fontFamily: copied.fontFamily } : {}),
+            ...(copied.fontBold !== undefined ? { fontBold: copied.fontBold } : {}),
+            ...(copied.fontItalic !== undefined ? { fontItalic: copied.fontItalic } : {}),
+            ...(copied.fontUnderline !== undefined
+              ? { fontUnderline: copied.fontUnderline }
+              : {}),
+          })) as string;
+          copiedElementRef.current = {
+            ...copied,
+            x: copied.x + 30,
+            y: copied.y + 30,
+            points: copied.points.map((p) => ({ x: p.x + 30, y: p.y + 30 })),
+          };
+          setUndoStack((prev) => [...prev.slice(-29), id]);
+          setSelectedElementId(id);
+          setTool('select');
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to paste element');
+        }
+        return;
+      }
+
       const items = Array.from(e.clipboardData?.items ?? []);
       const imageItem = items.find((it) => it.type.startsWith('image/'));
       if (imageItem) {
@@ -1080,7 +1235,6 @@ export function WhiteboardPage() {
       }
 
       const pastedText = e.clipboardData?.getData('text/plain')?.trim();
-      const copied = copiedElementRef.current;
 
       if (pastedText) {
         e.preventDefault();
@@ -1091,7 +1245,8 @@ export function WhiteboardPage() {
         try {
           const id = (await mAddElement({
             sessionToken,
-            ...(queryBoardId ? { boardId: queryBoardId } : {}),
+            ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
             ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
             type: 'text',
             x,
@@ -1116,7 +1271,8 @@ export function WhiteboardPage() {
         try {
           const id = (await mAddElement({
             sessionToken,
-            ...(queryBoardId ? { boardId: queryBoardId } : {}),
+            ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
             ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
             type: copied.type,
             ...(copied.points.length > 0
@@ -1139,11 +1295,17 @@ export function WhiteboardPage() {
       }
     };
 
+    const onWindowBlur = () => {
+      preferInternalCopyRef.current = false;
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('paste', onPaste);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('paste', onPaste);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [
     handleUndo,
@@ -1235,6 +1397,41 @@ export function WhiteboardPage() {
         ctx.lineTo(CANVAS_WIDTH, y);
         ctx.stroke();
       }
+    } else if (paper === 'graph') {
+      const major = Math.max(20, graphScale.majorStep);
+      const subs = Math.max(2, Math.min(10, graphScale.subdivisions));
+      const minor = major / subs;
+      const palette = GRAPH_COLOR_PALETTES[graphScale.colorScheme] ?? GRAPH_COLOR_PALETTES.green;
+
+      ctx.strokeStyle = palette.minor;
+      ctx.lineWidth = 1;
+      for (let x = minor; x < CANVAS_WIDTH; x += minor) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, CANVAS_HEIGHT);
+        ctx.stroke();
+      }
+      for (let y = minor; y < CANVAS_HEIGHT; y += minor) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(CANVAS_WIDTH, y);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = palette.major;
+      ctx.lineWidth = 1.5;
+      for (let x = major; x < CANVAS_WIDTH; x += major) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, CANVAS_HEIGHT);
+        ctx.stroke();
+      }
+      for (let y = major; y < CANVAS_HEIGHT; y += major) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(CANVAS_WIDTH, y);
+        ctx.stroke();
+      }
     } else if (paper === 'chequered') {
       ctx.fillStyle = '#f1f5f9';
       const s = 28;
@@ -1294,7 +1491,8 @@ export function WhiteboardPage() {
     try {
       const allPagesData = (await convex.query(anyApi.whiteboard.getAllBoardPagesData, {
         sessionToken,
-        ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
       })) as {
         id: string | null;
         title: string;
@@ -1435,6 +1633,7 @@ export function WhiteboardPage() {
 
         const id = (await mAddElement({
           sessionToken,
+          ...(activeProjectId ? { projectId: activeProjectId } : {}),
           ...(queryBoardId ? { boardId: queryBoardId } : {}),
           ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
           type: 'image',
@@ -1606,7 +1805,8 @@ export function WhiteboardPage() {
     try {
       const savedId = (await mAddElement({
         sessionToken,
-        ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
         ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
         type: pendingEl.type,
         ...(pendingEl.points.length > 0 ? { points: pendingEl.points } : {}),
@@ -1635,7 +1835,8 @@ export function WhiteboardPage() {
     try {
       await mAddPin({
         sessionToken,
-        ...(queryBoardId ? { boardId: queryBoardId } : {}),
+        ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
         ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
         x: pendingPinPos.x,
         y: pendingPinPos.y,
@@ -1657,6 +1858,7 @@ export function WhiteboardPage() {
     try {
       const createdId = (await mCreateBoard({
         sessionToken,
+        ...(activeProjectId ? { projectId: activeProjectId } : {}),
         title: newBoardTitle,
         kind: newBoardKind,
         allowOthersEdit: newBoardKind === 'team' ? true : newBoardAllowEdit,
@@ -1998,6 +2200,20 @@ export function WhiteboardPage() {
               >
                 <Compass className="h-3.5 w-3.5" />
                 <span>Protractor</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompass((c) => ({ ...c, visible: !c.visible }))}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors',
+                  compass.visible
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                )}
+                title="Toggle Geometry Compass (draw circles & snap arcs to radius)"
+              >
+                <Compass className="h-3.5 w-3.5" />
+                <span>Compass</span>
               </button>
             </div>
 
@@ -2353,7 +2569,8 @@ export function WhiteboardPage() {
                   try {
                     const returnedId = (await mUpdatePagePaperType({
                       sessionToken,
-                      ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                      ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
                       ...(activePageIdForMutations ? { pageId: activePageIdForMutations } : {}),
                       paperType: nextPaper,
                     })) as string;
@@ -2490,7 +2707,8 @@ export function WhiteboardPage() {
                           setInlineText(null);
                           await mClearBoard({
                             sessionToken,
-                            ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                            ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
                             ...(activePageIdForMutations
                               ? { pageId: activePageIdForMutations }
                               : {}),
@@ -2534,6 +2752,7 @@ export function WhiteboardPage() {
                 const isActive = currentPageObj
                   ? pg.id === currentPageObj.id
                   : idx === 0;
+                const isEditingTitle = editingPageId === (pg.id ?? '__page1__');
                 return (
                   <div
                     key={pg.id ?? `page-${pg.pageNumber}`}
@@ -2544,16 +2763,61 @@ export function WhiteboardPage() {
                         : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                     )}
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedPageId(pg.id);
-                        setSelectedElementId(null);
-                        setInlineText(null);
-                      }}
-                    >
-                      {pg.title}
-                    </button>
+                    {isEditingTitle ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingPageTitle}
+                        onChange={(e) => setEditingPageTitle(e.target.value)}
+                        onBlur={async () => {
+                          const next = editingPageTitle.trim();
+                          setEditingPageId(undefined);
+                          if (!next || next === pg.title || !sessionToken) return;
+                          try {
+                            const newId = (await mRenamePage({
+                              sessionToken,
+                              ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                              ...(pg.id ? { pageId: pg.id } : {}),
+                              title: next,
+                            })) as string;
+                            if (!pg.id && newId) setSelectedPageId(newId);
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : 'Failed to rename page');
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            (e.currentTarget as HTMLInputElement).blur();
+                          } else if (e.key === 'Escape') {
+                            setEditingPageId(undefined);
+                          }
+                        }}
+                        className="w-28 px-1.5 py-0.5 text-xs rounded bg-white text-slate-900 border border-blue-400 focus:outline-none"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isActive && canDrawOnActiveBoard) {
+                            setEditingPageId(pg.id ?? '__page1__');
+                            setEditingPageTitle(pg.title);
+                          } else {
+                            setSelectedPageId(pg.id);
+                            setSelectedElementId(null);
+                            setInlineText(null);
+                          }
+                        }}
+                        title={
+                          isActive && canDrawOnActiveBoard
+                            ? 'Click to rename page'
+                            : `Switch to ${pg.title}`
+                        }
+                      >
+                        {pg.title}
+                      </button>
+                    )}
                     {pages.length > 1 && pg.id && canDrawOnActiveBoard && (
                       <button
                         type="button"
@@ -2581,10 +2845,19 @@ export function WhiteboardPage() {
               {canDrawOnActiveBoard && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setNewPagePaperType(activePaperType);
-                    setNewPageTitle('');
-                    setAddPageModalOpen(true);
+                  onClick={async () => {
+                    if (!sessionToken) return;
+                    try {
+                      const newId = (await mAddPage({
+                        sessionToken,
+                        ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                        paperType: activePaperType,
+                      })) as string;
+                      setSelectedPageId(newId);
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'Failed to add page');
+                    }
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-dashed border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
@@ -2594,9 +2867,79 @@ export function WhiteboardPage() {
               )}
             </div>
 
-            <span className="text-[11px] text-slate-400 shrink-0">
-              {PAPER_TYPES.find((p) => p.id === activePaperType)?.label}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {activePaperType === 'graph' && (
+                <div className="flex items-center gap-1.5 bg-emerald-50/80 border border-emerald-200 rounded-lg px-2 py-1 text-[11px] text-emerald-950">
+                  <span className="font-semibold text-emerald-800">Scale:</span>
+                  <label className="inline-flex items-center gap-1">
+                    <span className="text-emerald-700">Major</span>
+                    <input
+                      type="number"
+                      min={40}
+                      max={300}
+                      step={10}
+                      value={graphScale.majorStep}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (!Number.isNaN(val)) {
+                          setGraphScale((s) => ({
+                            ...s,
+                            majorStep: Math.max(40, Math.min(300, val)),
+                          }));
+                        }
+                      }}
+                      className="w-12 px-1 py-0.5 rounded border border-emerald-300 bg-white text-slate-900 text-[11px]"
+                      title="Major grid size in pixels"
+                    />
+                    <span className="text-emerald-700">px</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1">
+                    <span className="text-emerald-700">÷</span>
+                    <select
+                      value={graphScale.subdivisions}
+                      onChange={(e) =>
+                        setGraphScale((s) => ({ ...s, subdivisions: Number(e.target.value) }))
+                      }
+                      className="px-1 py-0.5 rounded border border-emerald-300 bg-white text-slate-900 text-[11px]"
+                      title="Subdivisions per major square"
+                    >
+                      <option value={2}>2</option>
+                      <option value={4}>4</option>
+                      <option value={5}>5</option>
+                      <option value={10}>10</option>
+                    </select>
+                  </label>
+                  <input
+                    type="text"
+                    value={graphScale.unitLabel}
+                    onChange={(e) =>
+                      setGraphScale((s) => ({ ...s, unitLabel: e.target.value }))
+                    }
+                    placeholder="1 sq = 1 unit"
+                    className="w-24 px-1.5 py-0.5 rounded border border-emerald-300 bg-white text-slate-900 text-[11px]"
+                    title="Programmable scale label"
+                  />
+                  <select
+                    value={graphScale.colorScheme}
+                    onChange={(e) =>
+                      setGraphScale((s) => ({
+                        ...s,
+                        colorScheme: e.target.value as GraphScaleConfig['colorScheme'],
+                      }))
+                    }
+                    className="px-1 py-0.5 rounded border border-emerald-300 bg-white text-slate-900 text-[11px]"
+                    title="Graph grid color"
+                  >
+                    <option value="green">Green</option>
+                    <option value="blue">Blue</option>
+                    <option value="slate">Slate</option>
+                  </select>
+                </div>
+              )}
+              <span className="text-[11px] text-slate-400">
+                {PAPER_TYPES.find((p) => p.id === activePaperType)?.label}
+              </span>
+            </div>
           </div>
 
           {/* Whiteboard Canvas + Pin Overlay */}
@@ -2660,7 +3003,7 @@ export function WhiteboardPage() {
               style={{
                 width: `${Math.round(CANVAS_WIDTH * zoom)}px`,
                 height: `${Math.round(CANVAS_HEIGHT * zoom)}px`,
-                ...getPaperBackgroundStyle(activePaperType, zoom),
+                ...getPaperBackgroundStyle(activePaperType, zoom, graphScale),
               }}
             >
               <canvas
@@ -2861,6 +3204,196 @@ export function WhiteboardPage() {
                 </div>
               )}
 
+              {/* Interactive Geometry Compass Overlay */}
+              {compass.visible && (
+                <div
+                  style={{
+                    left: `${((compass.x - compass.radius) / CANVAS_WIDTH) * 100}%`,
+                    top: `${((compass.y - compass.radius) / CANVAS_HEIGHT) * 100}%`,
+                    width: `${((compass.radius * 2) / CANVAS_WIDTH) * 100}%`,
+                    height: `${((compass.radius * 2) / CANVAS_HEIGHT) * 100}%`,
+                  }}
+                  className="absolute z-20 select-none pointer-events-none"
+                >
+                  <svg
+                    viewBox={`0 0 ${compass.radius * 2} ${compass.radius * 2}`}
+                    className="w-full h-full overflow-visible"
+                  >
+                    <circle
+                      cx={compass.radius}
+                      cy={compass.radius}
+                      r={compass.radius}
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth="1.5"
+                      strokeDasharray="6 4"
+                      opacity="0.85"
+                    />
+                    {(() => {
+                      const rad = (compass.angle * Math.PI) / 180;
+                      const tipX = compass.radius + Math.cos(rad) * compass.radius;
+                      const tipY = compass.radius + Math.sin(rad) * compass.radius;
+                      return (
+                        <>
+                          <line
+                            x1={compass.radius}
+                            y1={compass.radius}
+                            x2={tipX}
+                            y2={tipY}
+                            stroke="#047857"
+                            strokeWidth="2.5"
+                          />
+                          <circle cx={tipX} cy={tipY} r="7" fill="#10b981" stroke="#ffffff" strokeWidth="2" />
+                        </>
+                      );
+                    })()}
+                    <circle
+                      cx={compass.radius}
+                      cy={compass.radius}
+                      r="8"
+                      fill="#065f46"
+                      stroke="#ffffff"
+                      strokeWidth="2"
+                    />
+                  </svg>
+
+                  {/* Center Needle Drag Handle */}
+                  <div
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      const canvas = canvasRef.current;
+                      if (!canvas) return;
+                      const rect = canvas.getBoundingClientRect();
+                      const startX = e.clientX;
+                      const startY = e.clientY;
+                      const origX = compass.x;
+                      const origY = compass.y;
+                      const onMove = (ev: PointerEvent) => {
+                        const dx = ((ev.clientX - startX) / rect.width) * CANVAS_WIDTH;
+                        const dy = ((ev.clientY - startY) / rect.height) * CANVAS_HEIGHT;
+                        setCompass((c) => ({
+                          ...c,
+                          x: Math.max(40, Math.min(CANVAS_WIDTH - 40, Math.round(origX + dx))),
+                          y: Math.max(40, Math.min(CANVAS_HEIGHT - 40, Math.round(origY + dy))),
+                        }));
+                      };
+                      const onUp = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                      };
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', onUp);
+                    }}
+                    style={{ left: '50%', top: '50%', transform: 'translate(-50%, -50%)' }}
+                    className="absolute w-7 h-7 rounded-full cursor-move pointer-events-auto"
+                    title="Drag compass center needle"
+                  />
+
+                  {/* Outer Pencil Tip Drag Handle */}
+                  <div
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      const canvas = canvasRef.current;
+                      if (!canvas) return;
+                      const rect = canvas.getBoundingClientRect();
+                      const cx = rect.left + (compass.x / CANVAS_WIDTH) * rect.width;
+                      const cy = rect.top + (compass.y / CANVAS_HEIGHT) * rect.height;
+                      const onMove = (ev: PointerEvent) => {
+                        const dx = ((ev.clientX - cx) / rect.width) * CANVAS_WIDTH;
+                        const dy = ((ev.clientY - cy) / rect.height) * CANVAS_HEIGHT;
+                        const newR = Math.max(20, Math.min(500, Math.round(Math.hypot(dx, dy))));
+                        const newAngle = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
+                        setCompass((c) => ({ ...c, radius: newR, angle: newAngle }));
+                      };
+                      const onUp = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                      };
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', onUp);
+                    }}
+                    style={{
+                      left: `${50 + Math.cos((compass.angle * Math.PI) / 180) * 50}%`,
+                      top: `${50 + Math.sin((compass.angle * Math.PI) / 180) * 50}%`,
+                      transform: 'translate(-50%, -50%)',
+                    }}
+                    className="absolute w-7 h-7 rounded-full cursor-crosshair pointer-events-auto"
+                    title="Drag to resize radius & rotate compass arm"
+                  />
+
+                  {/* Compass Control Pill */}
+                  <div
+                    style={{ left: '50%', top: 'calc(50% + 18px)', transform: 'translateX(-50%)' }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute pointer-events-auto flex items-center gap-1 bg-white/95 border border-emerald-300 rounded-full px-2.5 py-0.5 shadow-sm text-[10px] font-medium text-emerald-950 whitespace-nowrap"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCompass((c) => ({ ...c, radius: Math.max(20, c.radius - 10) }))
+                      }
+                      className="px-1 rounded hover:bg-emerald-100"
+                      title="Decrease radius"
+                    >
+                      −
+                    </button>
+                    <span className="font-semibold">r: {compass.radius}px</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCompass((c) => ({ ...c, radius: Math.min(500, c.radius + 10) }))
+                      }
+                      className="px-1 rounded hover:bg-emerald-100"
+                      title="Increase radius"
+                    >
+                      +
+                    </button>
+                    {canDrawOnActiveBoard && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!sessionToken) return;
+                          try {
+                            const savedId = (await mAddElement({
+                              sessionToken,
+                              ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                              ...(activePageIdForMutations
+                                ? { pageId: activePageIdForMutations }
+                                : {}),
+                              type: 'circle',
+                              x: Math.round(compass.x - compass.radius),
+                              y: Math.round(compass.y - compass.radius),
+                              width: Math.round(compass.radius * 2),
+                              height: Math.round(compass.radius * 2),
+                              color,
+                              strokeWidth,
+                            })) as string;
+                            setUndoStack((prev) => [...prev.slice(-29), savedId]);
+                          } catch (err) {
+                            setErrorMsg(
+                              err instanceof Error ? err.message : 'Failed to draw compass circle'
+                            );
+                          }
+                        }}
+                        className="ml-0.5 px-1.5 py-0.5 rounded-full bg-emerald-600 text-white hover:bg-emerald-700"
+                        title="Draw full circle on canvas"
+                      >
+                        Draw Circle
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCompass((c) => ({ ...c, visible: false }))}
+                      className="p-0.5 rounded-full hover:bg-emerald-100 text-emerald-700"
+                      title="Hide compass"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Interactive Geometry Protractor Overlay */}
               {protractor.visible && (
                 <div
@@ -3006,6 +3539,196 @@ export function WhiteboardPage() {
                       onClick={() => setProtractor((p) => ({ ...p, visible: false }))}
                       className="p-0.5 rounded-full hover:bg-indigo-100 text-indigo-700"
                       title="Hide protractor"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Interactive Geometry Compass Overlay */}
+              {compass.visible && (
+                <div
+                  style={{
+                    left: `${((compass.x - compass.radius) / CANVAS_WIDTH) * 100}%`,
+                    top: `${((compass.y - compass.radius) / CANVAS_HEIGHT) * 100}%`,
+                    width: `${((compass.radius * 2) / CANVAS_WIDTH) * 100}%`,
+                    height: `${((compass.radius * 2) / CANVAS_HEIGHT) * 100}%`,
+                  }}
+                  className="absolute z-20 select-none pointer-events-none"
+                >
+                  <svg
+                    viewBox={`0 0 ${compass.radius * 2} ${compass.radius * 2}`}
+                    className="w-full h-full overflow-visible"
+                  >
+                    <circle
+                      cx={compass.radius}
+                      cy={compass.radius}
+                      r={compass.radius}
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth="1.5"
+                      strokeDasharray="6 4"
+                      opacity="0.85"
+                    />
+                    {(() => {
+                      const rad = (compass.angle * Math.PI) / 180;
+                      const tipX = compass.radius + Math.cos(rad) * compass.radius;
+                      const tipY = compass.radius + Math.sin(rad) * compass.radius;
+                      return (
+                        <>
+                          <line
+                            x1={compass.radius}
+                            y1={compass.radius}
+                            x2={tipX}
+                            y2={tipY}
+                            stroke="#047857"
+                            strokeWidth="2.5"
+                          />
+                          <circle cx={tipX} cy={tipY} r="7" fill="#10b981" stroke="#ffffff" strokeWidth="2" />
+                        </>
+                      );
+                    })()}
+                    <circle
+                      cx={compass.radius}
+                      cy={compass.radius}
+                      r="8"
+                      fill="#065f46"
+                      stroke="#ffffff"
+                      strokeWidth="2"
+                    />
+                  </svg>
+
+                  {/* Center Needle Drag Handle */}
+                  <div
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      const canvas = canvasRef.current;
+                      if (!canvas) return;
+                      const rect = canvas.getBoundingClientRect();
+                      const startX = e.clientX;
+                      const startY = e.clientY;
+                      const origX = compass.x;
+                      const origY = compass.y;
+                      const onMove = (ev: PointerEvent) => {
+                        const dx = ((ev.clientX - startX) / rect.width) * CANVAS_WIDTH;
+                        const dy = ((ev.clientY - startY) / rect.height) * CANVAS_HEIGHT;
+                        setCompass((c) => ({
+                          ...c,
+                          x: Math.max(40, Math.min(CANVAS_WIDTH - 40, Math.round(origX + dx))),
+                          y: Math.max(40, Math.min(CANVAS_HEIGHT - 40, Math.round(origY + dy))),
+                        }));
+                      };
+                      const onUp = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                      };
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', onUp);
+                    }}
+                    style={{ left: '50%', top: '50%', transform: 'translate(-50%, -50%)' }}
+                    className="absolute w-7 h-7 rounded-full cursor-move pointer-events-auto"
+                    title="Drag compass center needle"
+                  />
+
+                  {/* Outer Pencil Tip Drag Handle */}
+                  <div
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      const canvas = canvasRef.current;
+                      if (!canvas) return;
+                      const rect = canvas.getBoundingClientRect();
+                      const cx = rect.left + (compass.x / CANVAS_WIDTH) * rect.width;
+                      const cy = rect.top + (compass.y / CANVAS_HEIGHT) * rect.height;
+                      const onMove = (ev: PointerEvent) => {
+                        const dx = ((ev.clientX - cx) / rect.width) * CANVAS_WIDTH;
+                        const dy = ((ev.clientY - cy) / rect.height) * CANVAS_HEIGHT;
+                        const newR = Math.max(20, Math.min(500, Math.round(Math.hypot(dx, dy))));
+                        const newAngle = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
+                        setCompass((c) => ({ ...c, radius: newR, angle: newAngle }));
+                      };
+                      const onUp = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                      };
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', onUp);
+                    }}
+                    style={{
+                      left: `${50 + Math.cos((compass.angle * Math.PI) / 180) * 50}%`,
+                      top: `${50 + Math.sin((compass.angle * Math.PI) / 180) * 50}%`,
+                      transform: 'translate(-50%, -50%)',
+                    }}
+                    className="absolute w-7 h-7 rounded-full cursor-crosshair pointer-events-auto"
+                    title="Drag to resize radius & rotate compass arm"
+                  />
+
+                  {/* Compass Control Pill */}
+                  <div
+                    style={{ left: '50%', top: 'calc(50% + 18px)', transform: 'translateX(-50%)' }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute pointer-events-auto flex items-center gap-1 bg-white/95 border border-emerald-300 rounded-full px-2.5 py-0.5 shadow-sm text-[10px] font-medium text-emerald-950 whitespace-nowrap"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCompass((c) => ({ ...c, radius: Math.max(20, c.radius - 10) }))
+                      }
+                      className="px-1 rounded hover:bg-emerald-100"
+                      title="Decrease radius"
+                    >
+                      −
+                    </button>
+                    <span className="font-semibold">r: {compass.radius}px</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCompass((c) => ({ ...c, radius: Math.min(500, c.radius + 10) }))
+                      }
+                      className="px-1 rounded hover:bg-emerald-100"
+                      title="Increase radius"
+                    >
+                      +
+                    </button>
+                    {canDrawOnActiveBoard && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!sessionToken) return;
+                          try {
+                            const savedId = (await mAddElement({
+                              sessionToken,
+                              ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          ...(queryBoardId ? { boardId: queryBoardId } : {}),
+                              ...(activePageIdForMutations
+                                ? { pageId: activePageIdForMutations }
+                                : {}),
+                              type: 'circle',
+                              x: Math.round(compass.x - compass.radius),
+                              y: Math.round(compass.y - compass.radius),
+                              width: Math.round(compass.radius * 2),
+                              height: Math.round(compass.radius * 2),
+                              color,
+                              strokeWidth,
+                            })) as string;
+                            setUndoStack((prev) => [...prev.slice(-29), savedId]);
+                          } catch (err) {
+                            setErrorMsg(
+                              err instanceof Error ? err.message : 'Failed to draw compass circle'
+                            );
+                          }
+                        }}
+                        className="ml-0.5 px-1.5 py-0.5 rounded-full bg-emerald-600 text-white hover:bg-emerald-700"
+                        title="Draw full circle on canvas"
+                      >
+                        Draw Circle
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCompass((c) => ({ ...c, visible: false }))}
+                      className="p-0.5 rounded-full hover:bg-emerald-100 text-emerald-700"
+                      title="Hide compass"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -3248,102 +3971,6 @@ export function WhiteboardPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* Add Notebook Page (Paper Type Picker) Modal */}
-      {addPageModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!sessionToken) return;
-              try {
-                const newId = (await mAddPage({
-                  sessionToken,
-                  ...(queryBoardId ? { boardId: queryBoardId } : {}),
-                  paperType: newPagePaperType,
-                  ...(newPageTitle.trim() ? { title: newPageTitle.trim() } : {}),
-                })) as string;
-                setSelectedPageId(newId);
-                setAddPageModalOpen(false);
-                setNewPageTitle('');
-              } catch (err) {
-                setErrorMsg(err instanceof Error ? err.message : 'Failed to add page');
-              }
-            }}
-            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900">Add Notebook Page</h3>
-                <p className="text-xs text-slate-500">
-                  Choose a paper style for the new page (you can also change it later while drawing).
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAddPageModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Page Title (optional)
-              </label>
-              <input
-                type="text"
-                value={newPageTitle}
-                onChange={(e) => setNewPageTitle(e.target.value)}
-                placeholder={`Page ${pages.length + 1}`}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {PAPER_TYPES.map((pt) => (
-                <button
-                  key={pt.id}
-                  type="button"
-                  onClick={() => setNewPagePaperType(pt.id)}
-                  className={cn(
-                    'text-left rounded-xl border p-2.5 transition-all space-y-2',
-                    newPagePaperType === pt.id
-                      ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
-                      : 'border-slate-200 hover:border-slate-300 bg-white'
-                  )}
-                >
-                  <div
-                    className="h-16 w-full rounded-md border border-slate-200"
-                    style={getPaperBackgroundStyle(pt.id, 0.35)}
-                  />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">{pt.label}</div>
-                    <div className="text-[10px] text-slate-500 line-clamp-1">{pt.subtitle}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setAddPageModalOpen(false)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-600 rounded-lg hover:bg-slate-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg"
-              >
-                Create Page
-              </button>
-            </div>
-          </form>
         </div>
       )}
 

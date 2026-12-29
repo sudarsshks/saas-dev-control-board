@@ -37,6 +37,24 @@ export interface Profile {
   updated_at: string;
 }
 
+export type ProjectVisibility = 'team' | 'private';
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  visibility: ProjectVisibility;
+  member_ids: string[];
+  owner_id: string;
+  created_at: string;
+  updated_at: string;
+  total_issues: number;
+  open_issues: number;
+  critical_issues: number;
+  is_default: boolean;
+}
+
 export interface Issue {
   id: string;
   title: string;

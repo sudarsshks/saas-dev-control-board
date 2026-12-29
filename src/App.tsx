@@ -16,6 +16,7 @@ import { ActivityHistoryPage } from '@/pages/ActivityHistoryPage';
 import { TeamMembersPage } from '@/pages/TeamMembersPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { WhiteboardPage } from '@/pages/WhiteboardPage';
+import { ProjectsHubPage } from '@/pages/ProjectsHubPage';
 import type { Issue, IssueStatus } from '@/types/database';
 
 class AppErrorBoundary extends React.Component<
@@ -71,7 +72,7 @@ class AppErrorBoundary extends React.Component<
 }
 
 function WorkspaceShell() {
-  const { setFilters, resetFilters } = useBoard();
+  const { activeProjectId, selectProject, setFilters, resetFilters } = useBoard();
   const navigate = useNavigate();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -130,6 +131,17 @@ function WorkspaceShell() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  if (!activeProjectId) {
+    return (
+      <ProjectsHubPage
+        onSelectProject={(projectId) => {
+          selectProject(projectId);
+          navigate('/board');
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">

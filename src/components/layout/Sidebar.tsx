@@ -1,10 +1,13 @@
 import { NavLink } from 'react-router-dom';
 import {
   Activity,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  FolderKanban,
   Kanban,
   LayoutDashboard,
+  LayoutGrid,
   ListTodo,
   PenTool,
   Settings,
@@ -13,6 +16,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
+import { useBoard } from '@/contexts/BoardContext';
 import { RoleBadge } from '@/components/ui/Badges';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 
@@ -40,6 +44,7 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const { profile } = useAuth();
+  const { projects, activeProject, selectProject, clearActiveProject } = useBoard();
 
   const content = (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
@@ -82,6 +87,56 @@ export function Sidebar({
       </div>
 
       <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto">
+        {!collapsed && activeProject && (
+          <div className="mb-2 pb-2 border-b border-slate-100 space-y-1.5">
+            <div className="relative">
+              <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200">
+                <span
+                  className="h-2.5 w-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: activeProject.color }}
+                />
+                <select
+                  aria-label="Switch active project"
+                  value={activeProject.id}
+                  onChange={(e) => selectProject(e.target.value)}
+                  className="w-full bg-transparent text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer appearance-none pr-4 truncate"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400 pointer-events-none shrink-0" />
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                clearActiveProject();
+                onCloseMobile();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            >
+              <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
+              <span>All Projects</span>
+            </button>
+          </div>
+        )}
+        {collapsed && activeProject && (
+          <button
+            type="button"
+            onClick={() => {
+              clearActiveProject();
+              onCloseMobile();
+            }}
+            title={`All Projects (current: ${activeProject.name})`}
+            className="w-full flex items-center justify-center p-2 mb-1 rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <FolderKanban className="h-4 w-4 shrink-0" />
+          </button>
+        )}
+
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           return (

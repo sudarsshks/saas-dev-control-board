@@ -4,6 +4,19 @@ import type { Doc, Id } from './_generated/dataModel';
 import { paperTypeValidator } from './schema';
 import { requireSessionProfile } from './auth';
 import { notifyMentions } from './board';
+import { canAccessProject, getDefaultProject } from './projects';
+
+async function resolveBoardKey(
+  ctx: QueryCtx | MutationCtx,
+  boardId?: Id<'whiteboardBoards'>,
+  projectId?: Id<'projects'>
+): Promise<string> {
+  if (boardId) return String(boardId);
+  if (!projectId) return 'team';
+  const defaultProj = await getDefaultProject(ctx);
+  if (defaultProj && defaultProj._id === projectId) return 'team';
+  return `team:${projectId}`;
+}
 
 async function assertBoardDrawPermission(
   ctx: QueryCtx | MutationCtx,
@@ -24,11 +37,27 @@ async function assertBoardDrawPermission(
 }
 
 export const listBoards = query({
-  args: { sessionToken: v.string() },
-  handler: async (ctx, { sessionToken }) => {
-    await requireSessionProfile(ctx, sessionToken);
+  args: {
+    sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
+  },
+  handler: async (ctx, { sessionToken, projectId }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    const defaultProj = await getDefaultProject(ctx);
+    if (projectId) {
+      const proj = await ctx.db.get(projectId);
+      if (!proj || !canAccessProject(proj, caller)) {
+        throw new Error('Project not found or access denied.');
+      }
+    }
+    const isDefault = !projectId || defaultProj?._id === projectId;
     const boards = await ctx.db.query('whiteboardBoards').collect();
     return boards
+      .filter((b) =>
+        isDefault
+          ? !projectId || b.projectId === projectId || b.projectId === undefined
+          : b.projectId === projectId
+      )
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map((b) => ({
         id: b._id,
@@ -46,12 +75,19 @@ export const listBoards = query({
 export const createPersonalBoard = mutation({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     title: v.string(),
     kind: v.optional(v.union(v.literal('team'), v.literal('personal'))),
     allowOthersEdit: v.optional(v.boolean()),
   },
-  handler: async (ctx, { sessionToken, title, kind, allowOthersEdit }) => {
+  handler: async (ctx, { sessionToken, projectId, title, kind, allowOthersEdit }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
+    if (projectId) {
+      const proj = await ctx.db.get(projectId);
+      if (!proj || !canAccessProject(proj, caller)) {
+        throw new Error('Project not found or access denied.');
+      }
+    }
     const trimmed = title.trim();
     if (trimmed.length < 2 || trimmed.length > 80) {
       throw new Error('Board title must be between 2 and 80 characters.');
@@ -62,6 +98,7 @@ export const createPersonalBoard = mutation({
     }
     const now = Date.now();
     return await ctx.db.insert('whiteboardBoards', {
+      ...(projectId ? { projectId } : {}),
       title: trimmed,
       kind: boardKind,
       ownerId: caller._id,
@@ -137,15 +174,16 @@ export const deletePersonalBoard = mutation({
 export const addPage = mutation({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     boardId: v.optional(v.id('whiteboardBoards')),
     paperType: paperTypeValidator,
     title: v.optional(v.string()),
   },
-  handler: async (ctx, { sessionToken, boardId, paperType, title }) => {
+  handler: async (ctx, { sessionToken, projectId, boardId, paperType, title }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
     await assertBoardDrawPermission(ctx, caller, boardId);
 
-    const boardKey = boardId ? String(boardId) : 'team';
+    const boardKey = await resolveBoardKey(ctx, boardId, projectId);
     const existingPages = await ctx.db
       .query('whiteboardPages')
       .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
@@ -188,11 +226,12 @@ export const addPage = mutation({
 export const updatePagePaperType = mutation({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     boardId: v.optional(v.id('whiteboardBoards')),
     pageId: v.optional(v.id('whiteboardPages')),
     paperType: paperTypeValidator,
   },
-  handler: async (ctx, { sessionToken, boardId, pageId, paperType }) => {
+  handler: async (ctx, { sessionToken, projectId, boardId, pageId, paperType }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
     await assertBoardDrawPermission(ctx, caller, boardId);
 
@@ -201,7 +240,7 @@ export const updatePagePaperType = mutation({
       return pageId;
     }
 
-    const boardKey = boardId ? String(boardId) : 'team';
+    const boardKey = await resolveBoardKey(ctx, boardId, projectId);
     const existingFirst = await ctx.db
       .query('whiteboardPages')
       .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
@@ -217,6 +256,49 @@ export const updatePagePaperType = mutation({
       pageNumber: 1,
       title: 'Page 1',
       paperType,
+      createdBy: caller._id,
+      createdAt: Date.now(),
+    });
+  },
+});
+
+export const renamePage = mutation({
+  args: {
+    sessionToken: v.string(),
+    boardId: v.optional(v.id('whiteboardBoards')),
+    pageId: v.optional(v.id('whiteboardPages')),
+    title: v.string(),
+  },
+  handler: async (ctx, { sessionToken, boardId, pageId, title }) => {
+    const caller = await requireSessionProfile(ctx, sessionToken);
+    await assertBoardDrawPermission(ctx, caller, boardId);
+
+    const trimmed = title.trim();
+    if (!trimmed || trimmed.length > 60) {
+      throw new Error('Page title must be between 1 and 60 characters.');
+    }
+
+    if (pageId) {
+      await ctx.db.patch(pageId, { title: trimmed });
+      return pageId;
+    }
+
+    const boardKey = boardId ? String(boardId) : 'team';
+    const existingFirst = await ctx.db
+      .query('whiteboardPages')
+      .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
+      .first();
+
+    if (existingFirst) {
+      await ctx.db.patch(existingFirst._id, { title: trimmed });
+      return existingFirst._id;
+    }
+
+    return await ctx.db.insert('whiteboardPages', {
+      boardKey,
+      pageNumber: 1,
+      title: trimmed,
+      paperType: 'dot',
       createdBy: caller._id,
       createdAt: Date.now(),
     });
@@ -271,13 +353,15 @@ export const deletePage = mutation({
 export const getWhiteboard = query({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     boardId: v.optional(v.id('whiteboardBoards')),
     pageId: v.optional(v.id('whiteboardPages')),
   },
-  handler: async (ctx, { sessionToken, boardId, pageId }) => {
+  handler: async (ctx, { sessionToken, projectId, boardId, pageId }) => {
     await requireSessionProfile(ctx, sessionToken);
 
-    const boardKey = boardId ? String(boardId) : 'team';
+    const boardKey = await resolveBoardKey(ctx, boardId, projectId);
+    const allowLegacyUntagged = boardId !== undefined || boardKey === 'team';
     const rawPages = await ctx.db
       .query('whiteboardPages')
       .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
@@ -304,8 +388,10 @@ export const getWhiteboard = query({
         ).filter((el) => el.boardId === undefined);
 
     const elements = boardElements.filter((el) => {
-      if (!activePage) return el.pageId === undefined;
-      if (isFirstPage) return el.pageId === activePage._id || el.pageId === undefined;
+      if (!activePage) return allowLegacyUntagged && el.pageId === undefined;
+      if (isFirstPage) {
+        return el.pageId === activePage._id || (allowLegacyUntagged && el.pageId === undefined);
+      }
       return el.pageId === activePage._id;
     });
 
@@ -323,8 +409,10 @@ export const getWhiteboard = query({
         ).filter((p) => p.boardId === undefined);
 
     const pins = boardPins.filter((p) => {
-      if (!activePage) return p.pageId === undefined;
-      if (isFirstPage) return p.pageId === activePage._id || p.pageId === undefined;
+      if (!activePage) return allowLegacyUntagged && p.pageId === undefined;
+      if (isFirstPage) {
+        return p.pageId === activePage._id || (allowLegacyUntagged && p.pageId === undefined);
+      }
       return p.pageId === activePage._id;
     });
 
@@ -410,12 +498,13 @@ export const getWhiteboard = query({
 export const getAllBoardPagesData = query({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     boardId: v.optional(v.id('whiteboardBoards')),
   },
-  handler: async (ctx, { sessionToken, boardId }) => {
+  handler: async (ctx, { sessionToken, projectId, boardId }) => {
     await requireSessionProfile(ctx, sessionToken);
 
-    const boardKey = boardId ? String(boardId) : 'team';
+    const boardKey = await resolveBoardKey(ctx, boardId, projectId);
     const rawPages = await ctx.db
       .query('whiteboardPages')
       .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
@@ -489,13 +578,14 @@ export const getAllBoardPagesData = query({
 export const updateCursor = mutation({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     boardId: v.optional(v.id('whiteboardBoards')),
     x: v.number(),
     y: v.number(),
   },
-  handler: async (ctx, { sessionToken, boardId, x, y }) => {
+  handler: async (ctx, { sessionToken, projectId, boardId, x, y }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
-    const boardKey = boardId ? String(boardId) : 'team';
+    const boardKey = await resolveBoardKey(ctx, boardId, projectId);
     const existing = await ctx.db
       .query('whiteboardCursors')
       .withIndex('by_userId', (q) => q.eq('userId', caller._id))
@@ -526,6 +616,7 @@ export const updateCursor = mutation({
 export const addElement = mutation({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     boardId: v.optional(v.id('whiteboardBoards')),
     pageId: v.optional(v.id('whiteboardPages')),
     type: v.union(
@@ -571,9 +662,30 @@ export const addElement = mutation({
       await ctx.db.patch(args.boardId, { updatedAt: now });
     }
 
+    let resolvedPageId = args.pageId;
+    if (!resolvedPageId && !args.boardId && args.projectId) {
+      const boardKey = await resolveBoardKey(ctx, undefined, args.projectId);
+      if (boardKey !== 'team') {
+        const existingPage = await ctx.db
+          .query('whiteboardPages')
+          .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
+          .first();
+        resolvedPageId =
+          existingPage?._id ??
+          (await ctx.db.insert('whiteboardPages', {
+            boardKey,
+            pageNumber: 1,
+            title: 'Page 1',
+            paperType: 'dot',
+            createdBy: caller._id,
+            createdAt: now,
+          }));
+      }
+    }
+
     return await ctx.db.insert('whiteboardElements', {
       boardId: args.boardId,
-      pageId: args.pageId,
+      pageId: resolvedPageId,
       type: args.type,
       points: args.points,
       x: args.x,
@@ -668,10 +780,11 @@ export const deleteElement = mutation({
 export const clearBoard = mutation({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     boardId: v.optional(v.id('whiteboardBoards')),
     pageId: v.optional(v.id('whiteboardPages')),
   },
-  handler: async (ctx, { sessionToken, boardId, pageId }) => {
+  handler: async (ctx, { sessionToken, projectId, boardId, pageId }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
 
     if (boardId) {
@@ -698,9 +811,13 @@ export const clearBoard = mutation({
     if (caller.role !== 'owner' && caller.role !== 'developer') {
       throw new Error('Only owners and developers can clear the team whiteboard.');
     }
+    const boardKey = await resolveBoardKey(ctx, undefined, projectId);
     const elements = await ctx.db.query('whiteboardElements').collect();
     for (const el of elements) {
-      if (el.boardId === undefined && (!pageId || el.pageId === pageId || el.pageId === undefined)) {
+      const matchesPage = pageId
+        ? el.pageId === pageId || (boardKey === 'team' && el.pageId === undefined)
+        : boardKey === 'team' && el.pageId === undefined;
+      if (el.boardId === undefined && matchesPage) {
         if (el.storageId) {
           await ctx.storage.delete(el.storageId);
         }
@@ -713,6 +830,7 @@ export const clearBoard = mutation({
 export const addPin = mutation({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     boardId: v.optional(v.id('whiteboardBoards')),
     pageId: v.optional(v.id('whiteboardPages')),
     x: v.number(),
@@ -732,9 +850,30 @@ export const addPin = mutation({
     if (!title) throw new Error('Pin title is required.');
 
     const now = Date.now();
+    let resolvedPageId = args.pageId;
+    if (!resolvedPageId && !args.boardId && args.projectId) {
+      const boardKey = await resolveBoardKey(ctx, undefined, args.projectId);
+      if (boardKey !== 'team') {
+        const existingPage = await ctx.db
+          .query('whiteboardPages')
+          .withIndex('by_boardKey', (q) => q.eq('boardKey', boardKey))
+          .first();
+        resolvedPageId =
+          existingPage?._id ??
+          (await ctx.db.insert('whiteboardPages', {
+            boardKey,
+            pageNumber: 1,
+            title: 'Page 1',
+            paperType: 'dot',
+            createdBy: caller._id,
+            createdAt: now,
+          }));
+      }
+    }
+
     const pinId = await ctx.db.insert('whiteboardPins', {
       boardId: args.boardId,
-      pageId: args.pageId,
+      pageId: resolvedPageId,
       x: args.x,
       y: args.y,
       title,

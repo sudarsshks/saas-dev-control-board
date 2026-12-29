@@ -34,6 +34,7 @@ export const paperTypeValidator = v.union(
   v.literal('lined'),
   v.literal('unruled'),
   v.literal('grid'),
+  v.literal('graph'),
   v.literal('chequered'),
   v.literal('observation')
 );
@@ -83,7 +84,19 @@ export default defineSchema({
     createdAt: v.number(),
   }).index('by_userId', ['userId']),
 
+  projects: defineTable({
+    name: v.string(),
+    description: v.optional(v.string()),
+    color: v.string(),
+    visibility: v.union(v.literal('team'), v.literal('private')),
+    memberIds: v.optional(v.array(v.id('profiles'))),
+    ownerId: v.id('profiles'),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index('by_updatedAt', ['updatedAt']),
+
   issues: defineTable({
+    projectId: v.optional(v.id('projects')),
     title: v.string(),
     description: v.string(),
     category: categoryValidator,
@@ -96,6 +109,7 @@ export default defineSchema({
     updatedAt: v.number(),
     deletedAt: v.optional(v.number()),
   })
+    .index('by_projectId', ['projectId'])
     .index('by_status', ['status'])
     .index('by_updatedAt', ['updatedAt'])
     .index('by_assignedTo', ['assignedTo']),
@@ -119,6 +133,7 @@ export default defineSchema({
   }).index('by_issueId', ['issueId']),
 
   activityLogs: defineTable({
+    projectId: v.optional(v.id('projects')),
     issueId: v.optional(v.id('issues')),
     userId: v.optional(v.id('profiles')),
     usernameSnapshot: v.string(),
@@ -128,6 +143,7 @@ export default defineSchema({
     newValue: v.optional(v.string()),
     createdAt: v.number(),
   })
+    .index('by_projectId', ['projectId'])
     .index('by_issueId', ['issueId'])
     .index('by_createdAt', ['createdAt']),
 
@@ -140,6 +156,7 @@ export default defineSchema({
   }).index('by_email', ['email']),
 
   whiteboardBoards: defineTable({
+    projectId: v.optional(v.id('projects')),
     title: v.string(),
     kind: v.union(v.literal('team'), v.literal('personal')),
     ownerId: v.id('profiles'),
@@ -147,7 +164,9 @@ export default defineSchema({
     allowOthersEdit: v.boolean(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index('by_ownerId', ['ownerId']),
+  })
+    .index('by_projectId', ['projectId'])
+    .index('by_ownerId', ['ownerId']),
 
   whiteboardPages: defineTable({
     boardKey: v.string(), // 'team' or boardId string

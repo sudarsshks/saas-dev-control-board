@@ -8,6 +8,7 @@ import {
   statusValidator,
 } from './schema';
 import { requireSessionProfile } from './auth';
+import { canAccessProject, getDefaultProject } from './projects';
 
 function mapIssue(
   i: Doc<'issues'>,
@@ -102,9 +103,22 @@ export async function notifyMentions(
 }
 
 export const getBoardData = query({
-  args: { sessionToken: v.string() },
-  handler: async (ctx, { sessionToken }) => {
+  args: {
+    sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
+  },
+  handler: async (ctx, { sessionToken, projectId }) => {
     const caller = await requireSessionProfile(ctx, sessionToken);
+    const defaultProject = await getDefaultProject(ctx);
+
+    if (projectId) {
+      const project = await ctx.db.get(projectId);
+      if (!project || !canAccessProject(project, caller)) {
+        throw new Error('Project not found or access denied.');
+      }
+    }
+
+    const isDefaultSelected = !projectId || defaultProject?._id === projectId;
 
     const allIssues = await ctx.db
       .query('issues')
@@ -112,21 +126,39 @@ export const getBoardData = query({
       .order('desc')
       .collect();
 
+    const projectIssues = allIssues.filter((i) =>
+      isDefaultSelected
+        ? !projectId || i.projectId === projectId || i.projectId === undefined
+        : i.projectId === projectId
+    );
+
     const visibleIssues =
       caller.role === 'owner'
-        ? allIssues
-        : allIssues.filter((i) => i.deletedAt === undefined);
+        ? projectIssues
+        : projectIssues.filter((i) => i.deletedAt === undefined);
+
+    const projectIssueIds = new Set(projectIssues.map((i) => i._id));
 
     const allProfiles = await ctx.db.query('profiles').collect();
     const sortedProfiles = [...allProfiles].sort((a, b) =>
       a.username.localeCompare(b.username)
     );
 
-    const logs = await ctx.db
+    const rawLogs = await ctx.db
       .query('activityLogs')
       .withIndex('by_createdAt')
       .order('desc')
-      .take(250);
+      .take(400);
+
+    const logs = rawLogs
+      .filter((l) => {
+        if (!projectId) return true;
+        if (l.projectId === projectId) return true;
+        if (isDefaultSelected && l.projectId === undefined) return true;
+        if (l.issueId && projectIssueIds.has(l.issueId)) return true;
+        return false;
+      })
+      .slice(0, 250);
 
     const invitations =
       caller.role === 'owner' ? await ctx.db.query('teamInvitations').collect() : [];
@@ -178,6 +210,7 @@ export const getBoardData = query({
 export const createIssue = mutation({
   args: {
     sessionToken: v.string(),
+    projectId: v.optional(v.id('projects')),
     title: v.string(),
     description: v.optional(v.string()),
     category: categoryValidator,
@@ -187,6 +220,12 @@ export const createIssue = mutation({
   },
   handler: async (ctx, args) => {
     const caller = await requireSessionProfile(ctx, args.sessionToken);
+    if (args.projectId) {
+      const project = await ctx.db.get(args.projectId);
+      if (!project || !canAccessProject(project, caller)) {
+        throw new Error('Project not found or access denied.');
+      }
+    }
     const title = args.title.trim();
     if (title.length < 2 || title.length > 200) {
       throw new Error('Issue title must be between 2 and 200 characters.');
@@ -197,6 +236,7 @@ export const createIssue = mutation({
     const priority = args.priority ?? 'medium';
 
     const issueId = await ctx.db.insert('issues', {
+      ...(args.projectId ? { projectId: args.projectId } : {}),
       title,
       description: args.description?.trim() ?? '',
       category: args.category,
@@ -209,7 +249,12 @@ export const createIssue = mutation({
       updatedAt: now,
     });
 
+    if (args.projectId) {
+      await ctx.db.patch(args.projectId, { updatedAt: now });
+    }
+
     await ctx.db.insert('activityLogs', {
+      ...(args.projectId ? { projectId: args.projectId } : {}),
       issueId,
       userId: caller._id,
       usernameSnapshot: caller.username,

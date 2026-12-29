@@ -2,7 +2,9 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { useConvex, useMutation, useQuery } from 'convex/react';
@@ -20,9 +22,13 @@ import type {
   IssuePriority,
   IssueStatus,
   Profile,
+  Project,
+  ProjectVisibility,
   TeamInvitation,
   UserRole,
 } from '@/types/database';
+
+const ACTIVE_PROJECT_KEY = 'sdcb_active_project_id';
 
 export type RealtimeConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
 
@@ -47,6 +53,28 @@ interface CreateIssueInput {
 }
 
 interface BoardContextValue {
+  projects: Project[];
+  activeProjectId: string | null;
+  activeProject: Project | null;
+  selectProject: (projectId: string) => void;
+  clearActiveProject: () => void;
+  createProject: (input: {
+    name: string;
+    description?: string;
+    color?: string;
+    visibility: ProjectVisibility;
+    memberIds?: string[];
+  }) => Promise<string>;
+  updateProject: (
+    projectId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      color?: string;
+      visibility?: ProjectVisibility;
+      memberIds?: string[];
+    }
+  ) => Promise<void>;
   issues: Issue[];
   profiles: Profile[];
   activityLogs: ActivityLog[];
@@ -89,10 +117,113 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
   const [filters, setFilters] = useState<IssueFilters>(DEFAULT_FILTERS);
   const [error] = useState<string | null>(null);
   const [optimisticPatches, setOptimisticPatches] = useState<Record<string, Partial<Issue>>>({});
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(() =>
+    sessionStorage.getItem(ACTIVE_PROJECT_KEY)
+  );
+  const ensuredDefaultRef = useRef(false);
+
+  const projectsQuery = useQuery(
+    anyApi.projects.listProjects,
+    sessionToken && profile ? { sessionToken } : 'skip'
+  ) as Project[] | undefined;
+  const projects = projectsQuery ?? [];
+
+  const mEnsureDefaultProject = useMutation(anyApi.projects.ensureDefaultProject);
+  const mCreateProject = useMutation(anyApi.projects.createProject);
+  const mUpdateProject = useMutation(anyApi.projects.updateProject);
+
+  useEffect(() => {
+    if (!sessionToken || !profile) {
+      ensuredDefaultRef.current = false;
+      setActiveProjectId(null);
+      sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
+      return;
+    }
+    if (projectsQuery !== undefined && projectsQuery.length === 0 && !ensuredDefaultRef.current) {
+      ensuredDefaultRef.current = true;
+      mEnsureDefaultProject({ sessionToken }).catch(() => {
+        ensuredDefaultRef.current = false;
+      });
+    }
+  }, [sessionToken, profile, projectsQuery, mEnsureDefaultProject]);
+
+  useEffect(() => {
+    if (
+      activeProjectId &&
+      projectsQuery !== undefined &&
+      !projectsQuery.some((p) => p.id === activeProjectId)
+    ) {
+      setActiveProjectId(null);
+      sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
+    }
+  }, [activeProjectId, projectsQuery]);
+
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === activeProjectId) ?? null,
+    [projects, activeProjectId]
+  );
+
+  const selectProject = useCallback((projectId: string) => {
+    setActiveProjectId(projectId);
+    sessionStorage.setItem(ACTIVE_PROJECT_KEY, projectId);
+    setFilters(DEFAULT_FILTERS);
+  }, []);
+
+  const clearActiveProject = useCallback(() => {
+    setActiveProjectId(null);
+    sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
+  }, []);
+
+  const createProject = useCallback(
+    async (input: {
+      name: string;
+      description?: string;
+      color?: string;
+      visibility: ProjectVisibility;
+      memberIds?: string[];
+    }) => {
+      if (!sessionToken) throw new Error('Not authenticated');
+      return (await mCreateProject({
+        sessionToken,
+        name: input.name,
+        description: input.description,
+        color: input.color,
+        visibility: input.visibility,
+        ...(input.memberIds ? { memberIds: input.memberIds } : {}),
+      })) as string;
+    },
+    [mCreateProject, sessionToken]
+  );
+
+  const updateProject = useCallback(
+    async (
+      projectId: string,
+      patch: {
+        name?: string;
+        description?: string;
+        color?: string;
+        visibility?: ProjectVisibility;
+        memberIds?: string[];
+      }
+    ) => {
+      if (!sessionToken) throw new Error('Not authenticated');
+      await mUpdateProject({
+        sessionToken,
+        projectId,
+        ...patch,
+      });
+    },
+    [mUpdateProject, sessionToken]
+  );
 
   const boardData = useQuery(
     anyApi.board.getBoardData,
-    sessionToken && profile ? { sessionToken } : 'skip'
+    sessionToken && profile
+      ? {
+          sessionToken,
+          ...(activeProjectId ? { projectId: activeProjectId } : {}),
+        }
+      : 'skip'
   ) as
     | {
         issues: Issue[];
@@ -161,6 +292,7 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
       if (!sessionToken) throw new Error('Not authenticated');
       return (await mCreateIssue({
         sessionToken,
+        ...(activeProjectId ? { projectId: activeProjectId } : {}),
         title: input.title,
         description: input.description,
         category: input.category,
@@ -169,7 +301,7 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
         assignedTo: input.assigned_to ?? undefined,
       })) as Issue;
     },
-    [mCreateIssue, sessionToken]
+    [mCreateIssue, sessionToken, activeProjectId]
   );
 
   const updateIssue = useCallback(
@@ -362,6 +494,13 @@ export function BoardProvider({ children }: { children: React.ReactNode }) {
   return (
     <BoardContext.Provider
       value={{
+        projects,
+        activeProjectId,
+        activeProject,
+        selectProject,
+        clearActiveProject,
+        createProject,
+        updateProject,
         issues,
         profiles,
         activityLogs,
